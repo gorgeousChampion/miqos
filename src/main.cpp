@@ -1,11 +1,12 @@
 #include <iostream>
 #include "hardware.hpp"
+
 using namespace std;
 
-int main(){
+int main() {
+    cout << "miqos - Hardware Profiler\n\n";
+
     detect_hardware();
-    cout<<"Local AI runtime loader"<<endl;
-    cout<<"System Initialization Successful"<<endl;
+
     return 0;
 }
-

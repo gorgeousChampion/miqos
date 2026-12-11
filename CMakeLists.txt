@@ -1,13 +1,18 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(LocalAI LANGUAGES CXX)
+project(miqos LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_executable(local-ai
+add_executable(miqos
     src/main.cpp
     src/hardware.cpp
 )
 
-target_include_directories(local-ai PRIVATE include)
+target_include_directories(miqos PRIVATE include)
+
+if(MSVC)
+    target_compile_options(miqos PRIVATE /W4)
+endif()
