@@ -9,9 +9,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_executable(miqos
     src/main.cpp
     src/hardware.cpp
+    src/gpu_dxgi.cpp
 )
 
 target_include_directories(miqos PRIVATE include)
+
+target_link_libraries(miqos PRIVATE dxgi)
 
 if(MSVC)
     target_compile_options(miqos PRIVATE /W4)

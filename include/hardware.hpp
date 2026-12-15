@@ -5,6 +5,7 @@
 #include <string>
 #include <map>
 #include <variant>
+#include "gpu.hpp"
 
 enum class CpuArchitecture {
     x86,
@@ -45,6 +46,7 @@ struct RamInfo {
 struct HardwareProfile {
     CpuInfo cpu;
     RamInfo ram;
+    GpuProfile gpu;
 };
 
 struct HardwareError {

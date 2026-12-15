@@ -29,6 +29,87 @@ static const char* feature_status(bool supported) {
     return supported ? "Supported" : "Not supported";
 }
 
+static const char* gpu_vendor_name(
+    std::uint32_t vendor_id
+) {
+    switch (vendor_id) {
+        case 0x10DE:
+            return "NVIDIA";
+
+        case 0x1002:
+            return "AMD";
+
+        case 0x8086:
+            return "Intel";
+
+        default:
+            return "Unknown vendor";
+    }
+}
+
+static void print_gpus(const GpuProfile& profile) {
+    constexpr double gib = 1024.0 * 1024 * 1024;
+
+    std::cout << "\n--- GRAPHICS ---\n";
+
+    std::cout << "Detected adapters: "
+              << profile.adapters.size() << '\n';
+
+    std::cout << "Discovery: "
+              << (profile.discovery_complete
+                    ? "Complete"
+                    : "Incomplete")
+              << '\n';
+
+    for (const auto& gpu : profile.adapters) {
+        std::cout << "\nGPU model: "
+                  << gpu.model << '\n';
+
+        std::cout << "Vendor: "
+                  << gpu_vendor_name(gpu.vendor_id)
+                  << '\n';
+
+        std::cout << "Vendor ID: 0x"
+                  << std::hex << gpu.vendor_id
+                  << std::dec << '\n';
+
+        std::cout << "Device ID: 0x"
+                  << std::hex << gpu.device_id
+                  << std::dec << '\n';
+
+        std::cout << "Adapter LUID: 0x"
+                  << std::hex << gpu.adapter_luid
+                  << std::dec << '\n';
+
+        std::cout << std::fixed << std::setprecision(2);
+
+        std::cout << "Dedicated video memory: "
+                  << gpu.dedicated_video_bytes / gib
+                  << " GiB\n";
+
+        std::cout << "Dedicated system memory: "
+                  << gpu.dedicated_system_bytes / gib
+                  << " GiB\n";
+
+        std::cout << "Shared system memory: "
+                  << gpu.shared_system_bytes / gib
+                  << " GiB\n";
+    }
+
+    for (const auto& error : profile.errors) {
+        std::cerr << "GPU warning: "
+                  << error.message;
+
+        if (error.error_code != 0) {
+            std::cerr << " (HRESULT: 0x"
+                      << std::hex << error.error_code
+                      << std::dec << ')';
+        }
+
+        std::cerr << '\n';
+    }
+}
+
 static void print_hardware(const HardwareProfile& profile) {
     constexpr double gib = 1024.0 * 1024 * 1024;
 
@@ -132,6 +213,7 @@ int main() {
             std::get<HardwareProfile>(result);
 
         print_hardware(profile);
+        print_gpus(profile.gpu);
 
         return EXIT_SUCCESS;
     }

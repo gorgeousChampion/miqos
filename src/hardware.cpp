@@ -414,5 +414,7 @@ HardwareResult detect_hardware() {
         return *error;
     }
 
+    profile.gpu = detect_gpus();
+
     return profile;
 }
