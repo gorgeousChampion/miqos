@@ -108,25 +108,11 @@ static void print_hardware(const HardwareProfile& profile) {
               << feature_status(cpu.features.avx512f) << '\n';
 }
 
-
 int main() {
     std::cout << "miqos - Hardware Profiler\n\n";
 
     try {
-        // Start hardware profiling timer
-        const auto start =
-            std::chrono::steady_clock::now();
-
         const HardwareResult result = detect_hardware();
-
-        // Stop hardware profiling timer
-        const auto end =
-            std::chrono::steady_clock::now();
-
-        const double profiling_ms =
-            std::chrono::duration<double, std::milli>(
-                end - start
-            ).count();
 
         if (const auto* error =
                 std::get_if<HardwareError>(&result)) {
@@ -146,8 +132,6 @@ int main() {
             std::get<HardwareProfile>(result);
 
         print_hardware(profile);
-
-        print_overhead(profiling_ms);
 
         return EXIT_SUCCESS;
     }
