@@ -29,6 +29,9 @@ throughout the probe run.
 
 ## Reproduction
 
+Use revision `47904d0` for the original runner. Later revisions also
+measure budget calculation and expose additional query modes.
+
 From the repository root with CMake on PATH (see [AGENTS.md](../../AGENTS.md)),
 run the following commands in PowerShell.
 

@@ -14,7 +14,8 @@ Read [SPECIFICATION.md](SPECIFICATION.md) for the product contract and
 
 ## Build on Windows
 
-Use Windows 11 x64, Visual Studio 2022 C++ Build Tools, a Windows SDK and
+Use Windows 11 x64, Visual Studio 2022 C++ Build Tools, Windows SDK
+10.0.26100.0 (tested with the DXCore adapter memory queries) and
 CMake. Use a fresh subdirectory of the ignored `build/` directory. Old root
 caches can point to an earlier checkout. If the bundled CMake is off PATH,
 run this in PowerShell for the current session.
@@ -36,8 +37,11 @@ ctest --test-dir build/dev -C Debug --output-on-failure --no-tests=error
 
 Tests and the profiler benchmark are enabled by default. Configure a
 separate build directory with `-DBUILD_TESTING=OFF` for the CLI alone.
-The benchmark requires complete GPU discovery and accepts zero adapters.
-See [benchmark 002](docs/benchmarks/002-dxgi-profiler.md) for the protocol.
+The default benchmark is passive. Use `-Mode windows` for live budgets
+and `-Mode nvml` for NVIDIA. The latter requires a working NVIDIA driver.
+Live modes and the live CTest cases can wake discrete GPUs. No CUDA or
+NVML SDK is required. See [resource limits](docs/memory.md) and
+[benchmark 003](docs/benchmarks/003-memory-budgets.md) for the protocol.
 
 ## Engineering constraints
 
