@@ -13,6 +13,11 @@ endif()
 add_library(miqos_core STATIC
     src/budget.cpp
     src/gguf.cpp
+    src/backends.cpp
+    src/placement.cpp
+    src/recommend.cpp
+    src/explain.cpp
+    src/vulkan_probe.cpp
     src/hardware.cpp
     src/gpu_dxgi.cpp
     src/gpu_nvml.cpp
@@ -25,6 +30,20 @@ target_link_libraries(miqos PRIVATE miqos_core)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(recommend_benchmark benchmarks/recommend.cpp)
+    target_link_libraries(recommend_benchmark PRIVATE miqos_core)
+    add_executable(recommend_test tests/recommend_test.cpp)
+    target_link_libraries(recommend_test PRIVATE miqos_core)
+    add_test(NAME planning.policy COMMAND recommend_test)
+    set(plan_file "planner fixture-$<CONFIG>.gguf")
+    add_test(NAME planning.fixture COMMAND recommend_test "${plan_file}")
+    set_tests_properties(planning.fixture PROPERTIES FIXTURES_SETUP inventory)
+    add_test(NAME planning.no_authorization COMMAND miqos recommend "${plan_file}")
+    add_test(NAME planning.no_fit COMMAND miqos recommend --ram-mib 1 "${plan_file}")
+    add_test(NAME planning.invalid COMMAND miqos recommend --context 4294967296 "${plan_file}")
+    set_tests_properties(planning.no_authorization planning.no_fit planning.invalid PROPERTIES
+        FIXTURES_REQUIRED inventory WILL_FAIL TRUE)
+
     add_executable(gguf_test tests/gguf_test.cpp)
     target_link_libraries(gguf_test PRIVATE miqos_core)
     add_executable(gguf_benchmark benchmarks/gguf.cpp)

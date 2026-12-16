@@ -1,5 +1,7 @@
 #include "budget.hpp"
 #include "inspect_cli.hpp"
+#include "recommend.hpp"
+#include <algorithm>
 #include <limits>
 #include <string_view>
 #include <iostream>
@@ -274,6 +276,12 @@ static void print_hardware(const HardwareProfile& profile) {
 
 static void usage() {
     std::cout << "miqos inspect <file.gguf>\n"
+                 "miqos recommend [options] <file.gguf> [more files...]\n"
+                 "      --task chat|math|code|summary --priority balanced|quality|speed\n"
+                 "      --context N [--prefer-context N] [--sequences N] [--reserve-cores N]\n"
+                 "      [--min-bits N] [--advanced] [--validated-only] [--require-gpu] [--details]\n"
+                 "      Defaults are chat, balanced, 2048 tokens and one sequence.\n"
+                 "      Set a RAM cap to plan. A GPU cap also probes Vulkan.\n"
                  "miqos [--ram-mib N] [--gpu-mib N] [--reserve-ram-mib N] "
                  "[--reserve-gpu-mib N]\n"
                  "      [--mode responsive|balanced|throughput] [--live] [--nvml]\n"
@@ -282,9 +290,27 @@ static void usage() {
                  "requests OS budgets. --nvml adds NVIDIA readings. Both can wake GPUs.\n";
 }
 
-static bool parse_options(int argc, wchar_t** argv, miqos::ResourcePolicy& policy, GpuProbe& probe) {
-    for (int i = 1; i < argc; ++i) {
+namespace planning = miqos::planning;
+struct Command {
+    bool recommend = false, details = false;
+    GpuProbe probe = GpuProbe::passive;
+    planning::Request request;
+    std::vector<const wchar_t*> files;
+};
+
+static bool parse_options(int argc, wchar_t** argv, Command& command) {
+    auto& probe = command.probe;
+    auto& request = command.request;
+    auto& policy = request.limits;
+    for (int i = command.recommend ? 2 : 1; i < argc; ++i) {
         const std::wstring_view option = argv[i];
+        if (command.recommend) {
+            if (!option.starts_with(L"--")) { command.files.push_back(argv[i]); continue; }
+            if (option == L"--details") { command.details = true; continue; }
+            if (option == L"--advanced") { request.advanced = true; continue; }
+            if (option == L"--validated-only") { request.validated_only = true; continue; }
+            if (option == L"--require-gpu") { request.require_gpu = true; continue; }
+        }
         if (option == L"--live") {
             if (probe == GpuProbe::passive) probe = GpuProbe::windows;
             continue;
@@ -295,6 +321,21 @@ static bool parse_options(int argc, wchar_t** argv, miqos::ResourcePolicy& polic
         }
         if (++i == argc) return false;
         const std::wstring_view value = argv[i];
+        if (command.recommend && option == L"--task") {
+            if (value == L"math") request.task = planning::Task::math;
+            else if (value == L"chat") request.task = planning::Task::chat;
+            else if (value == L"code") request.task = planning::Task::code;
+            else if (value == L"summary") request.task = planning::Task::summary;
+            else return false;
+            continue;
+        }
+        if (command.recommend && option == L"--priority") {
+            if (value == L"quality") request.priority = planning::Priority::quality;
+            else if (value == L"balanced") request.priority = planning::Priority::balanced;
+            else if (value == L"speed") request.priority = planning::Priority::speed;
+            else return false;
+            continue;
+        }
         if (option == L"--mode") {
             if (value == L"responsive") policy.responsiveness = miqos::Responsiveness::responsive;
             else if (value == L"balanced") policy.responsiveness = miqos::Responsiveness::balanced;
@@ -311,6 +352,14 @@ static bool parse_options(int argc, wchar_t** argv, miqos::ResourcePolicy& polic
             if (amount > (max_mib - digit) / 10) return false;
             amount = amount * 10 + digit;
         }
+        if (command.recommend && amount <= std::numeric_limits<planning::Count>::max()) {
+            const auto count = static_cast<planning::Count>(amount);
+            if (option == L"--context") { request.context = count; continue; }
+            if (option == L"--prefer-context") { request.preferred_context = count; continue; }
+            if (option == L"--sequences") { request.sequences = count; continue; }
+            if (option == L"--reserve-cores") { request.reserve_cores = count; continue; }
+            if (option == L"--min-bits") { request.min_weight_bits = count; continue; }
+        }
         amount *= miqos::mib;
         if (option == L"--ram-mib") policy.ram.cap_bytes = amount;
         else if (option == L"--gpu-mib") policy.gpu.cap_bytes = amount;
@@ -318,7 +367,66 @@ static bool parse_options(int argc, wchar_t** argv, miqos::ResourcePolicy& polic
         else if (option == L"--reserve-gpu-mib") policy.gpu.reserve_bytes = amount;
         else return false;
     }
-    return true;
+    return !command.recommend || (!command.files.empty() && command.files.size() <= 32);
+}
+
+static int show_recommendations(const Command& command, const HardwareProfile& hardware) {
+    std::vector<planning::Model> models;
+    std::size_t tensor_count = 0;
+    for (std::size_t index = 0; index < command.files.size(); ++index) {
+        const auto* file = command.files[index];
+        auto result = miqos::gguf::inspect(file);
+        if (const auto* err = std::get_if<miqos::gguf::Error>(&result)) {
+            std::cerr << "Skipped input " << (index + 1) << ". " << err->message << '\n';
+            continue;
+        }
+        auto& info = std::get<miqos::gguf::Inspection>(result);
+        tensor_count += info.tensors.size();
+        if (tensor_count > 100000) {
+            std::cerr << "The combined inventory exceeds 100,000 tensors. Compare fewer files at a time.\n";
+            return EXIT_FAILURE;
+        }
+        std::string id = info.name.empty() ? "Unnamed model" : info.name;
+        id += " [input " + std::to_string(index + 1) + "]";
+        models.push_back({std::move(id), std::move(info), {}, 0});
+    }
+    if (models.empty()) return EXIT_FAILURE;
+    std::vector<planning::Acceleration> acceleration;
+    const auto budgets = miqos::budget_resources(hardware, command.request.limits);
+    if (hardware.gpu.discovery_complete && budgets.ram.allowed_bytes &&
+        std::any_of(budgets.options.begin(), budgets.options.end(),
+                    [](const auto& gpu) { return gpu.memory.allowed_bytes > 0; }))
+        acceleration = planning::probe_vulkan(hardware.gpu);
+    const auto report = planning::recommend(hardware, models, command.request,
+                                            planning::default_registry(), acceleration);
+    if (report.plans.empty()) {
+        std::cout << "No eligible plan meets your requirements.\n";
+    } else {
+        std::cout << "Recommended starting point\n";
+        const auto limit = command.details ? report.plans.size() : 1;
+        for (std::size_t i = 0; i < limit; ++i) {
+            if (i) std::cout << "\nAlternative\n";
+            std::cout << planning::explain(report.plans[i], command.request, command.details);
+        }
+    }
+    if (command.details || report.plans.empty()) {
+        std::cout << "Remaining allowances after reserves (MiB)\n  RAM "
+                  << budgets.ram.allowed_bytes / miqos::mib << '\n';
+        if (command.request.limits.gpu.cap_bytes) {
+            for (const auto& gpu : budgets.options) {
+                std::cout << "  GPU 0x" << std::hex << gpu.adapter_luid << std::dec
+                          << " " << gpu.memory.allowed_bytes / miqos::mib
+                          << ", combined host limit " << gpu.host_limit_bytes / miqos::mib << '\n';
+            }
+        }
+        std::cout << "\n" << report.feasible << " feasible estimates from " << report.evaluated
+                  << " placements checked.\n";
+        for (const auto& rejected : report.rejected) {
+            std::cout << (rejected.status == planning::Support::unsupported ? "Unsupported " : "Excluded ")
+                      << rejected.subject << ". " << rejected.reason << '\n';
+        }
+    }
+    return std::cout.flush() && !report.plans.empty() ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -328,22 +436,24 @@ int wmain(int argc, wchar_t** argv) {
             usage();
             return EXIT_FAILURE;
         }
-        std::cout << "miqos - Hardware Profiler\n\n";
-        miqos::ResourcePolicy policy;
-        GpuProbe probe = GpuProbe::passive;
+        Command command;
+        command.recommend = argc > 1 && std::wstring_view(argv[1]) == L"recommend";
+        if (!command.recommend) std::cout << "miqos - Hardware Profiler\n\n";
+        auto& policy = command.request.limits;
+        auto& probe = command.probe;
         if (argc == 2 && std::wstring_view(argv[1]) == L"--help") {
             usage();
             return EXIT_SUCCESS;
         }
-        if (!parse_options(argc, argv, policy, probe)) {
-            std::cerr << "Invalid resource options. Use whole, non-negative MiB.\n";
+        if (!parse_options(argc, argv, command)) {
+            std::cerr << "Invalid options. Use whole non-negative numbers and 1-32 files for recommendations.\n";
             usage();
             return EXIT_FAILURE;
         }
         if (probe == GpuProbe::passive && policy.gpu.cap_bytes > 0) {
             probe = GpuProbe::windows;
         }
-        if (probe == GpuProbe::passive) {
+        if (!command.recommend && probe == GpuProbe::passive) {
             std::cout << "OS GPU budgets skipped. Use --live to query them.\n";
         }
         const HardwareResult result = detect_hardware(probe);
@@ -365,6 +475,7 @@ int wmain(int argc, wchar_t** argv) {
         const auto& profile =
             std::get<HardwareProfile>(result);
 
+        if (command.recommend) return show_recommendations(command, profile);
         const auto resources = miqos::budget_resources(profile, policy);
         print_hardware(profile);
         std::cout << "\n--- RAM BUDGET ---\n";

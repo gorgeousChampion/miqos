@@ -1,0 +1,153 @@
+#pragma once
+
+#include "budget.hpp"
+#include "gguf.hpp"
+
+#include <compare>
+#include <span>
+
+namespace miqos::planning {
+
+using Bytes = std::uint64_t;
+using Count = std::uint32_t;
+enum class Task { chat, math, code, summary };
+enum class Priority { balanced, quality, speed };
+enum class Support { unknown, unsupported, experimental, validated };
+enum class Target { cpu, vulkan, external };
+
+struct Request {
+    Task task = Task::chat;
+    Priority priority = Priority::balanced;
+    ResourcePolicy limits;
+    Count context = 2048, preferred_context = 0, sequences = 1;
+    Count reserve_cores = 0, min_weight_bits = 0;
+    bool advanced = false, validated_only = false, require_gpu = false;
+    // Supplied by a trusted caller for evidence matching, never by a GGUF.
+    std::string machine_revision, workload_revision;
+};
+
+struct Model {
+    std::string id;
+    gguf::Inspection info;
+    std::string revision;
+    Bytes download_bytes = 0; // local inventory
+};
+
+struct Feature {
+    std::string build, technique, cache, architecture;
+    auto operator<=>(const Feature&) const = default;
+};
+
+struct Acceleration {
+    Bytes luid;
+    Count vendor;
+    Target target;
+    Support status;
+    std::string evidence;
+    // Only techniques independently identified for this adapter and build.
+    std::vector<Feature> techniques;
+};
+
+struct Technique {
+    std::string name, cache;
+    Count block_elements = 0, block_bytes = 0;
+    bool advanced = false;
+    Support status = Support::unknown;
+    bool fp16_values = false; // use block layout for keys only
+};
+
+struct Backend {
+    std::string id, revision, dependency;
+    Target target = Target::cpu;
+    Support status = Support::unknown;
+    // Standard GGUF profile. Missing overhead disables the profile.
+    std::optional<Bytes> host_overhead, device_overhead, shared_staging;
+    std::vector<std::string> architectures, encodings;
+    std::vector<Technique> techniques;
+    bool partial = false, host_experts = false;
+    bool requires_avx2_fma = true;
+    std::vector<std::string> tokenizers;
+    std::optional<Bytes> dependency_download;
+};
+
+struct Footprint {
+    Bytes host_weights{}, device_weights{}, host_cache{}, device_cache{};
+    Bytes host_buffers{}, device_buffers{}, host_engine{}, device_engine{}, non_local{};
+    [[nodiscard]] std::optional<MemoryRequest> allocation(std::optional<Bytes> luid) const;
+};
+
+// Exact identity for future calibration. Distinct model packs, drivers,
+// builds, prompts, placements or cache policies must never share a timing.
+struct Key {
+    std::string model_revision, backend, build, machine_revision, workload_revision;
+    std::string technique, cache;
+    Task task{};
+    Count context{}, sequences{}, threads{}, layers{}, gpu_layers{}, cpu_expert_layers{};
+    std::optional<Bytes> luid;
+    bool cache_on_device{}, output_on_device{};
+    auto operator<=>(const Key&) const = default;
+};
+
+struct Calibration {
+    Key key;
+    Count trials{};
+    Bytes median_first_token_us{}, median_completion_us{};
+    MemoryRequest peak{};
+    std::string source;
+};
+
+// A separately verified external pack can have its own layout and cost
+// model. All requirements are specific to this exact workload and build.
+struct ExternalProfile {
+    Key key;
+    std::string model, architecture, quantization, evidence;
+    Count bits{};
+    Bytes parameters{};
+    std::optional<Bytes> download;
+    std::optional<Footprint> footprint;
+    Support status = Support::unknown;
+    bool license_reviewed = false, advanced = false, moe = false;
+};
+
+struct Registry {
+    std::vector<Backend> backends;
+    std::vector<ExternalProfile> external;
+    std::vector<Calibration> calibration;
+};
+[[nodiscard]] Registry default_registry();
+// Windows-only discovery, called only for a requested GPU plan.
+[[nodiscard]] std::vector<Acceleration> probe_vulkan(const GpuProfile& adapters);
+
+struct Plan {
+    Key key;
+    std::string model, architecture, quantization, device, dependency, evidence;
+    Target target{};
+    Support status = Support::unknown;
+    Count weight_bits{};
+    Bytes parameters{}, download_bytes{};
+    std::optional<Bytes> file_bytes;
+    std::optional<Bytes> dependency_download;
+    Footprint costs;
+    MemoryRequest allocation{};
+    std::optional<Calibration> measured;
+    bool moe = false, integrated = false, advanced = false;
+    double cache_bytes_per_element{};
+    double pressure{}; // largest fraction of an authorized pool consumed
+};
+
+struct Rejection {
+    std::string subject, reason;
+    Support status = Support::unknown;
+};
+struct Report {
+    std::vector<Plan> plans; // best feasible choice per model, build and adapter
+    std::vector<Rejection> rejected;
+    Bytes evaluated{}, feasible{};
+};
+
+[[nodiscard]] Report recommend(const HardwareProfile& hardware, std::span<const Model> models,
+                               const Request& request, const Registry& registry,
+                               std::span<const Acceleration> acceleration = {});
+[[nodiscard]] std::string explain(const Plan& plan, const Request& request, bool technical);
+
+} // namespace miqos::planning

@@ -1,0 +1,366 @@
+#include "placement.hpp"
+
+#include <algorithm>
+#include <tuple>
+
+namespace miqos::planning {
+namespace {
+using detail::Missing;
+
+bool usable(Support status) {
+    return status == Support::experimental || status == Support::validated;
+}
+
+bool contains(const std::vector<std::string>& values, std::string_view item) {
+    return std::find(values.begin(), values.end(), item) != values.end();
+}
+
+double share(Bytes used, Bytes limit) {
+    return limit ? static_cast<double>(used) / static_cast<double>(limit) : 0;
+}
+
+// These are preference tie breakers, never throughput predictions. Only
+// matched repeated observations may contribute latency to this ordering.
+bool preferred(const Plan& a, const Plan& b, const Request& r) {
+    const auto quality = [](const Plan& p) {
+        return std::tuple{!p.advanced, p.weight_bits, p.parameters};
+    };
+    const auto evidence = [](const Plan& p) {
+        return std::pair{p.status == Support::validated, p.measured.has_value()};
+    };
+    if (r.priority == Priority::quality && quality(a) != quality(b)) return quality(a) > quality(b);
+    if (evidence(a) != evidence(b)) return evidence(a) > evidence(b);
+    if (a.measured && b.measured) {
+        const bool interactive = r.limits.responsiveness == Responsiveness::responsive;
+        const auto time = [&](const Calibration& c) {
+            return interactive ? c.median_first_token_us : c.median_completion_us;
+        };
+        if (time(*a.measured) != time(*b.measured)) return time(*a.measured) < time(*b.measured);
+    }
+    if (r.limits.responsiveness == Responsiveness::responsive &&
+        (a.pressure > 0.8) != (b.pressure > 0.8)) return a.pressure <= 0.8;
+    if (r.priority != Priority::speed && a.advanced != b.advanced) return !a.advanced;
+    if (a.key.context != b.key.context) return a.key.context > b.key.context;
+    if (r.priority == Priority::balanced && quality(a) != quality(b)) return quality(a) > quality(b);
+    const auto offload = [](const Plan& p) {
+        const auto device = static_cast<double>(p.costs.device_weights);
+        return device / (device + static_cast<double>(p.costs.host_weights));
+    };
+    if (offload(a) != offload(b)) return offload(a) > offload(b);
+    if (a.key.cache_on_device != b.key.cache_on_device) return a.key.cache_on_device;
+    if (a.advanced != b.advanced) return !a.advanced;
+    if (a.advanced && a.cache_bytes_per_element != b.cache_bytes_per_element)
+        return a.cache_bytes_per_element > b.cache_bytes_per_element;
+    if (a.pressure != b.pressure) return a.pressure < b.pressure;
+    if (a.download_bytes != b.download_bytes) return a.download_bytes < b.download_bytes;
+    if (a.key != b.key) return a.key < b.key;
+    return a.model < b.model;
+}
+
+struct Search {
+    const HardwareProfile& hardware;
+    const Request& request;
+    const Registry& registry;
+    std::span<const Acceleration> acceleration;
+    Resources resources;
+    Count threads;
+    Report report;
+
+    void reject(std::string subject, std::string reason, Support status = Support::unknown) {
+        report.rejected.push_back({std::move(subject), std::move(reason), status});
+    }
+
+    const Calibration* observation(const Key& key) const {
+        if (key.machine_revision.empty() || key.workload_revision.empty() ||
+            key.model_revision.empty() || key.build.empty()) return nullptr;
+        for (const auto& sample : registry.calibration) {
+            if (sample.key == key && sample.trials >= 3 && sample.median_first_token_us &&
+                sample.median_completion_us >= sample.median_first_token_us &&
+                sample.peak.luid == key.luid && sample.peak.host_bytes &&
+                (!key.luid || sample.peak.local_bytes) && !sample.source.empty()) return &sample;
+        }
+        return nullptr;
+    }
+
+    // One hard feasibility gate for all providers. A measured high-water
+    // mark can raise a requirement, never lower a modeled component.
+    bool feasible(Plan& p, const GpuInfo* gpu, std::string& reason) {
+        ++report.evaluated;
+        const auto allocation = p.costs.allocation(p.key.luid);
+        if (!allocation) {
+            reason = "Memory estimate overflow.";
+            return false;
+        }
+        p.allocation = *allocation;
+        auto& use = p.allocation;
+        if (const auto* sample = observation(p.key)) {
+            p.measured = *sample;
+            use.host_bytes = std::max(use.host_bytes, sample->peak.host_bytes);
+            use.local_bytes = std::max(use.local_bytes, sample->peak.local_bytes);
+            use.non_local_bytes = std::max(use.non_local_bytes, sample->peak.non_local_bytes);
+        }
+        if (request.validated_only && p.status != Support::validated) {
+            reason = "Your request requires a validated configuration.";
+            return false;
+        }
+        if (!resources.fits(use)) {
+            reason = "The model, cache and runtime exceed the RAM allowance. Try a smaller model or free RAM.";
+            if (gpu) {
+                const auto it = std::find_if(resources.options.begin(), resources.options.end(),
+                    [&](const auto& o) { return o.adapter_luid == gpu->adapter_luid; });
+                if (it == resources.options.end() || !it->memory.headroom_bytes)
+                    reason = "A reliable GPU budget is unavailable.";
+                else if (use.non_local_bytes > it->non_local_limit_bytes)
+                    reason = "The shared staging allowance is missing or too small.";
+                else if (use.local_bytes > it->memory.allowed_bytes ||
+                         use.non_local_bytes > it->memory.allowed_bytes - use.local_bytes)
+                    reason = "The GPU allowance after reserves is too small. Try CPU placement or a smaller model.";
+                else if (gpu->kind == GpuKind::integrated)
+                    reason = "Graphics and CPU allocations together exceed the shared RAM allowance.";
+            }
+            return false;
+        }
+        p.pressure = share(use.host_bytes, resources.ram.allowed_bytes);
+        if (gpu) {
+            p.device = gpu->model;
+            p.integrated = gpu->kind == GpuKind::integrated;
+            const auto it = std::find_if(resources.options.begin(), resources.options.end(),
+                [&](const auto& o) { return o.adapter_luid == gpu->adapter_luid; });
+            const auto shared = p.integrated ? use.local_bytes : use.non_local_bytes;
+            p.pressure = std::max({share(use.host_bytes + shared, it->host_limit_bytes),
+                                   share(use.local_bytes + use.non_local_bytes, it->memory.allowed_bytes),
+                                   share(use.non_local_bytes, it->non_local_limit_bytes)});
+        }
+        ++report.feasible;
+        return true;
+    }
+
+    void evaluate(const Model& model, const detail::Layout& l, const Backend& engine,
+                  const GpuInfo* gpu) {
+        const auto& info = model.info;
+        const auto subject = model.id + " / " + engine.id + (gpu ? " / " + gpu->model : "");
+        const Acceleration* proof = nullptr;
+        if (gpu) {
+            for (const auto& a : acceleration) {
+                if (a.luid == gpu->adapter_luid && a.vendor == gpu->vendor_id && a.target == engine.target &&
+                    usable(a.status) && !a.evidence.empty()) {
+                    if (proof) return reject(subject, "Ambiguous accelerator evidence.");
+                    proof = &a;
+                }
+            }
+            if (!proof) return reject(subject, "No matching compute capability probe. Adapter discovery alone is insufficient.");
+        }
+        if (engine.status == Support::unsupported)
+            return reject(subject, "This backend is disabled.", Support::unsupported);
+        if (!usable(engine.status) || engine.id.empty() || engine.revision.empty() || engine.dependency.empty() ||
+            !engine.host_overhead || !*engine.host_overhead || !engine.device_overhead ||
+            !engine.shared_staging || (gpu && !*engine.device_overhead)) {
+            return reject(subject, "Missing compatibility, version or runtime cost evidence.");
+        }
+        if (!contains(engine.architectures, info.architecture) || !contains(engine.tokenizers, info.tokenizer) ||
+            std::any_of(info.tensors.begin(), info.tensors.end(),
+                [&](const auto& t) { return !contains(engine.encodings, t.encoding); })) {
+            return reject(subject, "This build profile does not cover the architecture, tokenizer or all tensor types.",
+                          Support::unsupported);
+        }
+
+        std::optional<Plan> best;
+        bool unavailable = false;
+        std::string reason = "No enabled cache technique for this build.";
+        std::vector<Count> contexts{request.context};
+        const auto goal = static_cast<Count>(std::min<Bytes>(request.preferred_context, *info.attention.context));
+        for (auto n = goal; n > request.context; n /= 2) contexts.push_back(n);
+        for (const auto& technique : engine.techniques) {
+            if (!usable(technique.status) || technique.cache.empty() || technique.name.empty() ||
+                (technique.advanced && !request.advanced)) continue;
+            if (technique.advanced && proof && std::find(proof->techniques.begin(), proof->techniques.end(),
+                    Feature{engine.revision, technique.name, technique.cache, info.architecture}) == proof->techniques.end()) {
+                unavailable = true;
+                continue;
+            }
+            Plan base;
+            base.model = model.id;
+            base.architecture = info.architecture;
+            base.quantization = gguf::file_type_name(*info.file_type);
+            base.dependency = engine.dependency;
+            base.dependency_download = engine.dependency_download;
+            base.download_bytes = model.download_bytes;
+            base.file_bytes = info.file_bytes;
+            base.target = engine.target;
+            base.status = engine.status == Support::validated && technique.status == Support::validated &&
+                (!proof || proof->status == Support::validated) ? Support::validated : Support::experimental;
+            base.parameters = info.stored_elements;
+            base.weight_bits = l.bits;
+            base.moe = l.moe;
+            base.advanced = technique.advanced;
+            base.cache_bytes_per_element = share(technique.block_bytes, technique.block_elements);
+            base.evidence = l.suitability + (proof ? " " + proof->evidence + "." : "");
+            base.key = {model.revision, engine.id, engine.revision, request.machine_revision,
+                        request.workload_revision, technique.name, technique.cache, request.task,
+                        request.context, request.sequences, threads, l.layers, 0, 0, std::nullopt, false};
+            if (gpu) base.key.luid = gpu->adapter_luid;
+            // A backend may place all repeating blocks on the GPU while
+            // keeping the final projection on the host.
+            const auto last = gpu ? l.layers + 1 : 0u;
+            const auto first = gpu && engine.partial ? 1u : last;
+            for (Count stage = first; stage <= last; ++stage) {
+                const auto offload = std::min(stage, l.layers);
+                const auto host_blocks = l.layers - offload;
+                const auto variants = l.moe && engine.host_experts ? offload : 0u;
+                for (Count extra = 0; extra <= variants; ++extra) {
+                    for (Count ctx : contexts) {
+                        for (int cache = 0; cache <= (gpu ? 1 : 0); ++cache) {
+                            if (gpu && technique.advanced && !cache) continue;
+                            Plan candidate = base;
+                            auto& key = candidate.key;
+                            key.context = ctx;
+                            key.gpu_layers = offload;
+                            key.output_on_device = stage > l.layers;
+                            key.cpu_expert_layers = l.moe ? host_blocks + extra : 0;
+                            key.cache_on_device = cache != 0;
+                            try {
+                                candidate.costs = detail::estimate(info, l, engine, technique, key, gpu);
+                            } catch (const Missing& e) {
+                                reason = e.reason;
+                                continue;
+                            } catch (const detail::Overflow&) {
+                                reason = "Memory estimate overflow.";
+                                continue;
+                            }
+                            if (feasible(candidate, gpu, reason) && (!best || preferred(candidate, *best, request)))
+                                best = std::move(candidate);
+                        }
+                    }
+                }
+            }
+        }
+        if (unavailable) reject(subject + " advanced cache", "No matching build and adapter feature evidence.");
+        if (best) report.plans.push_back(std::move(*best));
+        else reject(subject, reason);
+    }
+
+    void external(const Backend& engine) {
+        if (engine.status == Support::unsupported)
+            return reject(engine.id, "This backend is disabled.", Support::unsupported);
+        bool found = false;
+        for (const auto& e : registry.external) {
+            const auto& k = e.key;
+            if (k.backend != engine.id || k.task != request.task ||
+                k.machine_revision.empty() || k.machine_revision != request.machine_revision ||
+                k.workload_revision.empty() || k.workload_revision != request.workload_revision ||
+                k.context < request.context || k.context > std::max(request.context, request.preferred_context) ||
+                k.sequences != request.sequences || !k.threads || k.threads > threads ||
+                (request.require_gpu && !k.luid) || (e.advanced && !request.advanced)) continue;
+            found = true;
+            const auto subject = engine.id + " / " + e.model;
+            if (!usable(e.status) || e.evidence.empty() || k.build.empty() || k.model_revision.empty() ||
+                e.model.empty() || e.architecture.empty() || e.quantization.empty() ||
+                !e.bits || e.bits < request.min_weight_bits || !e.parameters || !e.license_reviewed ||
+                !e.download || !e.footprint || k.cache.empty() || k.technique.empty() ||
+                !k.layers || k.gpu_layers > k.layers || k.cpu_expert_layers > k.layers ||
+                (!e.moe && k.cpu_expert_layers) || (k.luid && !k.gpu_layers) ||
+                (!k.luid && (k.gpu_layers || k.cache_on_device || k.output_on_device)) || engine.dependency.empty() ||
+                (!engine.revision.empty() && engine.revision != k.build)) {
+                reject(subject, "External pack compatibility, license or cost evidence is incomplete.");
+                continue;
+            }
+            const auto& cost = *e.footprint;
+            const GpuInfo* gpu = nullptr;
+            if (k.luid) {
+                for (const auto& item : hardware.gpu.adapters)
+                    if (item.adapter_luid == *k.luid) gpu = &item;
+            }
+            if ((k.luid && (!gpu || !hardware.gpu.discovery_complete || !cost.device_engine ||
+                            !cost.device_buffers || !cost.device_weights)) ||
+                !cost.host_engine || !cost.host_buffers || (!cost.host_weights && !cost.device_weights) ||
+                (k.cache_on_device ? !cost.device_cache : !cost.host_cache)) {
+                reject(subject, "External placement is missing a required memory component or device.");
+                continue;
+            }
+            Plan p;
+            p.key = k;
+            p.model = e.model;
+            p.architecture = e.architecture;
+            p.quantization = e.quantization;
+            p.target = Target::external;
+            p.status = e.status;
+            p.evidence = e.evidence;
+            p.weight_bits = e.bits;
+            p.parameters = e.parameters;
+            p.download_bytes = *e.download;
+            p.dependency = engine.dependency;
+            p.dependency_download = engine.dependency_download;
+            p.costs = cost;
+            p.advanced = e.advanced;
+            p.moe = e.moe;
+            std::string reason;
+            if (feasible(p, gpu, reason)) report.plans.push_back(std::move(p));
+            else reject(subject, reason);
+        }
+        if (!found) reject(engine.id, "No matching external model pack, device and workload evidence.");
+    }
+};
+} // namespace
+
+Report recommend(const HardwareProfile& hardware, std::span<const Model> models,
+                 const Request& request, const Registry& registry,
+                 std::span<const Acceleration> acceleration) {
+    const auto& cpu = hardware.cpu;
+    Search s{hardware, request, registry, acceleration,
+             budget_resources(hardware, request.limits), 0, {}};
+    if (!request.context || request.context > 1048576 || !request.sequences || request.sequences > 64 ||
+        request.preferred_context > 1048576 ||
+        (request.preferred_context && request.preferred_context < request.context)) {
+        s.reject("Request", "Check context and sequence limits. Preferred context cannot be below required context.");
+        return std::move(s.report);
+    }
+    if (cpu.architecture != CpuArchitecture::x86_64 || !cpu.physical_cores ||
+        cpu.logical_processors < cpu.physical_cores || request.reserve_cores >= cpu.physical_cores) {
+        s.reject("CPU", "A supported x64 CPU and at least one unreserved physical core are required.");
+        return std::move(s.report);
+    }
+    Count keep = 0;
+    if (cpu.physical_cores > 1) {
+        if (request.limits.responsiveness == Responsiveness::responsive)
+            keep = 1 + (cpu.physical_cores - 1) / 4;
+        else if (request.limits.responsiveness == Responsiveness::balanced) keep = 1;
+    }
+    s.threads = cpu.physical_cores - std::max(keep, request.reserve_cores);
+    if (!s.resources.ram.allowed_bytes) {
+        s.reject("RAM", "No RAM allowance remains. Set a RAM cap or free memory without using your reserve.");
+        return std::move(s.report);
+    }
+    for (const auto& model : models) {
+        try {
+            const auto layout = detail::analyze(model.info, request);
+            for (const auto& engine : registry.backends) {
+                if (engine.target == Target::external) continue;
+                if (engine.requires_avx2_fma && (!cpu.features.avx2 || !cpu.features.fma)) {
+                    s.reject(engine.id, "This Windows build profile requires AVX2 and FMA.", Support::unsupported);
+                    continue;
+                }
+                if (engine.target == Target::cpu) {
+                    if (!request.require_gpu) s.evaluate(model, layout, engine, nullptr);
+                } else if (request.limits.gpu.cap_bytes && hardware.gpu.discovery_complete &&
+                           !hardware.gpu.adapters.empty()) {
+                    for (const auto& gpu : hardware.gpu.adapters) s.evaluate(model, layout, engine, &gpu);
+                } else {
+                    s.reject(engine.id, "GPU placement needs an explicit GPU cap and complete adapter discovery.");
+                }
+            }
+        } catch (const Missing& e) {
+            s.reject(model.id, e.reason, e.status);
+        } catch (const detail::Overflow&) {
+            s.reject(model.id, "Model geometry overflows byte accounting.");
+        }
+    }
+    for (const auto& engine : registry.backends) if (engine.target == Target::external) s.external(engine);
+    auto& plans = s.report.plans;
+    std::sort(plans.begin(), plans.end(), [&](const auto& a, const auto& b) {
+        return preferred(a, b, request);
+    });
+    if (plans.empty() && s.report.rejected.empty()) s.reject("Registry", "No eligible model or backend was provided.");
+    return std::move(s.report);
+}
+
+} // namespace miqos::planning

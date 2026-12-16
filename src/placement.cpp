@@ -1,0 +1,244 @@
+#include "placement.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <limits>
+
+namespace miqos::planning {
+namespace {
+Bytes add(Bytes a, Bytes b) {
+    if (b > std::numeric_limits<Bytes>::max() - a) throw detail::Overflow{};
+    return a + b;
+}
+Bytes mul(Bytes a, Bytes b) {
+    if (a && b > std::numeric_limits<Bytes>::max() / a) throw detail::Overflow{};
+    return a * b;
+}
+Bytes padded(Bytes bytes, Bytes unit) {
+    return add(bytes, (unit - bytes % unit) % unit);
+}
+} // namespace
+
+std::optional<MemoryRequest> Footprint::allocation(std::optional<Bytes> luid) const {
+    try {
+        return MemoryRequest{
+            add(add(host_weights, host_cache), add(host_engine, host_buffers)),
+            add(add(device_weights, device_cache), add(device_engine, device_buffers)), non_local, luid};
+    } catch (const detail::Overflow&) {
+        return std::nullopt;
+    }
+}
+
+namespace detail {
+namespace {
+std::string task_evidence(const gguf::Inspection& m, Task task) {
+    std::string label = m.name + " " + m.finetune;
+    for (auto& c : label) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 'a' - 'A');
+    const auto has = [&](std::string_view word) {
+        const auto letter = [](char c) { return c >= 'a' && c <= 'z'; };
+        for (auto pos = label.find(word); pos != std::string::npos; pos = label.find(word, pos + 1)) {
+            const auto end = pos + word.size();
+            if ((!pos || !letter(label[pos - 1])) && (end == label.size() || !letter(label[end]))) return true;
+        }
+        return false;
+    };
+    const bool instruct = has("instruct") || has("chat");
+    const bool math = has("math");
+    const bool code = has("code") || has("coder");
+    if (!m.name.empty() && instruct && math && task == Task::math)
+        return "The model labels identify a math instruction model.";
+    if (!m.name.empty() && instruct && code && task == Task::code)
+        return "The model labels identify a coding instruction model.";
+    if (!m.name.empty() && instruct && !math && !code && (task == Task::chat || task == Task::summary))
+        return task == Task::chat ? "The model declares chat or instruction tuning." :
+            "Instruction tuning is a provisional match for summarization.";
+    throw Missing{"No matching task evidence in the model name or fine-tuning labels."};
+}
+
+Count precision(std::string_view type) {
+    if (type == "F32") return 32;
+    if (type == "F16" || type == "BF16") return 16;
+    if (type.size() >= 4 && type[0] == 'Q' && type[1] >= '2' && type[1] <= '8') {
+        return static_cast<Count>(type[1] - '0');
+    }
+    throw Missing{"Unsupported weight precision.", Support::unsupported};
+}
+} // namespace
+
+Layout analyze(const gguf::Inspection& m, const Request& request) {
+    Layout l;
+    if (m.split && m.split->count > 1) throw Missing{"A single shard cannot establish whole-model costs."};
+    if (m.architecture != "llama" && m.architecture != "qwen2" &&
+        m.architecture != "qwen3" && m.architecture != "qwen3moe")
+        throw Missing{"No placement model for this architecture.", Support::unsupported};
+    if (m.artifact_type && *m.artifact_type != "model") {
+        throw Missing{"This artifact is not a standalone model.", Support::unsupported};
+    }
+    if (m.license != "apache-2.0" && m.license != "mit" && m.license != "Apache-2.0" && m.license != "MIT")
+        throw Missing{"The declared license is missing or needs review."};
+    l.suitability = task_evidence(m, request.task);
+    if (m.tokenizer.empty() || !m.vocabulary || !*m.vocabulary)
+        throw Missing{"Missing tokenizer or vocabulary metadata."};
+    if (!m.file_type || gguf::file_type_name(*m.file_type).empty() || m.tensors.empty() ||
+        !m.weight_bytes || !m.stored_elements || !m.notes.empty()) {
+        throw Missing{"Incomplete or unsupported model layout. Run inspect for details."};
+    }
+    const auto& a = m.attention;
+    if (!a.context || !a.embedding || !a.layers || !a.heads || !m.feed_forward ||
+        !*a.embedding || !*a.layers || !*a.heads || !*m.feed_forward || !m.fp16_kv_bytes_per_token ||
+        *a.layers > 256 || *a.embedding > 65536 || *a.heads > 1024 || *m.feed_forward > 1048576) {
+        throw Missing{"Attention, layer or feed-forward metadata is missing or outside planning limits."};
+    }
+    if (request.context > *a.context) throw Missing{"The required context exceeds the model's declared limit.", Support::unsupported};
+    l.layers = static_cast<Count>(*a.layers);
+    l.width = *a.embedding;
+    l.heads = *a.heads;
+    l.kv_heads = a.kv_heads.value_or(l.heads);
+    l.key_width = a.key_length.value_or(l.width / l.heads);
+    l.value_width = a.value_length.value_or(l.width / l.heads);
+    if (!l.kv_heads || l.heads % l.kv_heads || !l.key_width || !l.value_width ||
+        l.key_width > 1024 || l.value_width > 1024) throw Missing{"Unsupported attention geometry."};
+    l.moe = m.experts.has_value();
+    if (l.moe && m.architecture != "llama" && m.architecture != "qwen3moe")
+        throw Missing{"Unsupported expert layout.", Support::unsupported};
+    l.active = m.active_experts.value_or(1);
+    if (l.moe != m.active_experts.has_value() || (m.architecture.ends_with("moe") && !l.moe) ||
+        (l.moe && (!l.active || l.active > *m.experts || *m.experts > 1024))) {
+        throw Missing{"Expert count and active expert count must both be known and consistent."};
+    }
+    l.ffn = *m.feed_forward;
+    if (l.moe) {
+        if (!m.expert_feed_forward || !*m.expert_feed_forward) throw Missing{"Missing expert width."};
+        l.ffn = add(l.ffn, mul(*m.expert_feed_forward, l.active));
+    }
+    l.prefix.resize(l.layers + 1);
+    l.expert_prefix.resize(l.layers + 1);
+    std::vector<unsigned> seen(l.layers);
+    unsigned required = 511;
+    if (l.moe) required |= 512;
+    if (m.architecture == "qwen2") required |= 1024 | 2048 | 4096;
+    if (m.architecture.starts_with("qwen3")) required |= 8192 | 16384;
+    Bytes total = 0;
+    l.bits = 32;
+    for (const auto& t : m.tensors) {
+        if (!t.bytes) throw Missing{"Tensor size unavailable."};
+        total = add(total, t.bytes);
+        l.largest = std::max(l.largest, t.bytes);
+        l.bits = std::min(l.bits, precision(t.encoding));
+        std::string_view name = t.name;
+        const auto shape = [&](Bytes x, Bytes y = 0, Bytes z = 0) {
+            if (t.rank != (z ? 3u : y ? 2u : 1u) || t.dimensions[0] != x ||
+                t.dimensions[1] != y || t.dimensions[2] != z)
+                throw Missing{"Tensor dimensions disagree with the declared architecture."};
+        };
+        if (name == "token_embd.weight") {
+            shape(l.width, *m.vocabulary);
+            l.embedding = t.bytes;
+            l.vocab = t.dimensions[1];
+        } else if (name == "output.weight" || name == "output_norm.weight") {
+            l.output = add(l.output, t.bytes);
+            if (name == "output.weight") {
+                shape(l.width, *m.vocabulary);
+                l.output_present = true;
+            } else {
+                shape(l.width);
+                l.output_norm = true;
+            }
+        } else if (name.starts_with("blk.")) {
+            name.remove_prefix(4);
+            const auto dot = name.find('.');
+            if (dot == name.npos) throw Missing{"Invalid block identifier."};
+            Count index{};
+            const auto parsed = std::from_chars(name.data(), name.data() + dot, index);
+            if (parsed.ec != std::errc{} || parsed.ptr != name.data() + dot || index >= l.layers)
+                throw Missing{"Layer index disagrees with the model directory."};
+            name.remove_prefix(dot + 1);
+            l.prefix[index + 1] = add(l.prefix[index + 1], t.bytes);
+            const auto mark = [&](unsigned flag, Bytes x, Bytes y = 0, Bytes z = 0) {
+                shape(x, y, z);
+                if (!(required & flag) || (seen[index] & flag)) throw Missing{"Unexpected block tensor."};
+                seen[index] |= flag;
+            };
+            const auto experts = m.experts.value_or(0);
+            const auto ff = l.moe ? *m.expert_feed_forward : l.ffn;
+            if (name == "attn_q.weight") mark(1, l.width, l.key_width * l.heads);
+            else if (name == "attn_k.weight") mark(2, l.width, l.key_width * l.kv_heads);
+            else if (name == "attn_v.weight") mark(4, l.width, l.value_width * l.kv_heads);
+            else if (name == "attn_output.weight") mark(8, l.value_width * l.heads, l.width);
+            else if (name == "attn_norm.weight") mark(16, l.width);
+            else if (name == "ffn_norm.weight") mark(32, l.width);
+            else if (name == (l.moe ? "ffn_down_exps.weight" : "ffn_down.weight")) mark(64, ff, l.width, experts);
+            else if (name == (l.moe ? "ffn_gate_exps.weight" : "ffn_gate.weight")) mark(128, l.width, ff, experts);
+            else if (name == (l.moe ? "ffn_up_exps.weight" : "ffn_up.weight")) mark(256, l.width, ff, experts);
+            else if (name == "ffn_gate_inp.weight") mark(512, l.width, experts);
+            else if (name == "attn_q.bias") mark(1024, l.key_width * l.heads);
+            else if (name == "attn_k.bias") mark(2048, l.key_width * l.kv_heads);
+            else if (name == "attn_v.bias") mark(4096, l.value_width * l.kv_heads);
+            else if (name == "attn_q_norm.weight") mark(8192, l.key_width);
+            else if (name == "attn_k_norm.weight") mark(16384, l.key_width);
+            else throw Missing{"Unmodeled block tensor.", Support::unsupported};
+            if (name.ends_with("_exps.weight")) {
+                l.expert_prefix[index + 1] = add(l.expert_prefix[index + 1], t.bytes);
+            }
+        } else throw Missing{"Unmodeled global tensor.", Support::unsupported};
+    }
+    if (!l.embedding || !l.output_norm || total != m.weight_bytes ||
+        std::any_of(seen.begin(), seen.end(), [required](unsigned mask) { return mask != required; })) {
+        throw Missing{"Incomplete or unsupported transformer tensor set."};
+    }
+    if (l.bits < request.min_weight_bits) throw Missing{"Weight precision falls below your minimum.", Support::unsupported};
+    if (l.bits < 16 && m.quantization_version != 2u) throw Missing{"Unknown quantization version."};
+    for (Count i = 1; i <= l.layers; ++i) {
+        l.prefix[i] = add(l.prefix[i], l.prefix[i - 1]);
+        l.expert_prefix[i] = add(l.expert_prefix[i], l.expert_prefix[i - 1]);
+    }
+    return l;
+}
+
+Footprint estimate(const gguf::Inspection& m, const Layout& l, const Backend& engine,
+                   const Technique& technique, const Key& key, const GpuInfo* gpu) {
+    Footprint costs;
+    const auto first = l.layers - key.gpu_layers;
+    Bytes moved = l.prefix.back() - l.prefix[first];
+    if (key.cpu_expert_layers > first) moved -= l.expert_prefix[key.cpu_expert_layers] - l.expert_prefix[first];
+    if (key.output_on_device) moved = add(moved, l.output);
+    // Keep input embeddings resident on the host. A tied output may need a GPU copy.
+    costs.host_weights = m.weight_bytes - moved;
+    costs.device_weights = key.output_on_device && !l.output_present ? add(moved, l.embedding) : moved;
+    const auto row = [&](Bytes width) {
+        if (!technique.block_elements || !technique.block_bytes || width % technique.block_elements)
+            throw Missing{"Cache block size is incompatible with the attention head width."};
+        return mul(width / technique.block_elements, technique.block_bytes);
+    };
+    const auto tokens = mul(padded(key.context, 256), key.sequences);
+    const auto values = technique.fp16_values ? mul(2, l.value_width) : row(l.value_width);
+    const auto per_layer = mul(mul(add(row(l.key_width), values), l.kv_heads), tokens);
+    const Count gpu_cache_layers = key.cache_on_device ? key.gpu_layers : 0;
+    costs.device_cache = mul(per_layer, gpu_cache_layers);
+    costs.host_cache = mul(per_layer, l.layers - gpu_cache_layers);
+
+    // Planning envelope for one microbatch of at most 128 tokens. Include
+    // attention scores even for fused paths, logits, a staging tensor and
+    // residual/FFN scratch. Runtime allocations still need calibration.
+    const auto batch = std::min<Bytes>(tokens, 128);
+    const auto scores = mul(mul(batch, tokens), l.heads);
+    const auto activations = mul(batch, add(mul(8, l.width), mul(3, l.ffn)));
+    const auto scratch = mul(4, add(scores, activations));
+    const auto logits = mul(4, mul(l.vocab, key.sequences));
+    costs.host_buffers = add(add(l.largest, logits), add(64 * mib, key.threads * 4ULL * mib));
+    if (first || !key.output_on_device || !key.cache_on_device || key.cpu_expert_layers)
+        costs.host_buffers = add(costs.host_buffers, scratch);
+    costs.host_engine = add(*engine.host_overhead, mul(m.data_offset, 3));
+    if (gpu) {
+        costs.device_engine = *engine.device_overhead;
+        costs.device_buffers = add(scratch, 128 * mib);
+        if (gpu->kind == GpuKind::integrated) {
+            costs.device_buffers = add(costs.device_buffers, *engine.shared_staging);
+        } else {
+            costs.non_local = *engine.shared_staging;
+        }
+    }
+    return costs;
+}
+} // namespace detail
+} // namespace miqos::planning
