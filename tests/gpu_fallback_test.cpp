@@ -7,7 +7,7 @@ namespace {
 GpuProfile fixture;
 }
 
-GpuProfile detect_gpus() {
+GpuProfile detect_gpus(GpuProbe) {
     return fixture;
 }
 

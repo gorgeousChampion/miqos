@@ -403,18 +403,19 @@ static std::optional<HardwareError> detect_cpu(CpuInfo& cpu) {
 }
 
 // Complete hardware detection
-HardwareResult detect_hardware() {
+HardwareResult detect_hardware(GpuProbe probe) {
     HardwareProfile profile{};
-
-    if (auto error = detect_ram(profile.ram)) {
-        return *error;
-    }
 
     if (auto error = detect_cpu(profile.cpu)) {
         return *error;
     }
 
-    profile.gpu = detect_gpus();
+    profile.gpu = detect_gpus(probe);
+
+    // A sleeping adapter can delay live queries. Sample host RAM afterwards.
+    if (auto error = detect_ram(profile.ram)) {
+        return *error;
+    }
 
     return profile;
 }

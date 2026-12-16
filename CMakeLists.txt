@@ -11,11 +11,13 @@ if(MSVC)
 endif()
 
 add_library(miqos_core STATIC
+    src/budget.cpp
     src/hardware.cpp
     src/gpu_dxgi.cpp
+    src/gpu_nvml.cpp
 )
 target_include_directories(miqos_core PUBLIC include)
-target_link_libraries(miqos_core PRIVATE dxgi)
+target_link_libraries(miqos_core PRIVATE dxgi dxcore gdi32)
 
 add_executable(miqos src/main.cpp)
 target_link_libraries(miqos PRIVATE miqos_core)
@@ -23,6 +25,22 @@ target_link_libraries(miqos PRIVATE miqos_core)
 include(CTest)
 if(BUILD_TESTING)
     add_test(NAME cli.smoke COMMAND miqos)
+    add_test(NAME cli.limits COMMAND miqos --ram-mib 1024 --gpu-mib 2048
+        --reserve-ram-mib 512 --reserve-gpu-mib 256 --mode responsive)
+    set_tests_properties(cli.smoke PROPERTIES PASS_REGULAR_EXPRESSION "Snapshot only")
+    set_tests_properties(cli.limits PROPERTIES PASS_REGULAR_EXPRESSION "1024 / 512 / 2048")
+    add_test(NAME cli.overflow COMMAND miqos --ram-mib 17592186044416)
+    add_test(NAME cli.negative COMMAND miqos --gpu-mib -1)
+    set_tests_properties(cli.overflow cli.negative PROPERTIES WILL_FAIL TRUE)
+
+    add_executable(budget_test tests/budget_test.cpp)
+    target_link_libraries(budget_test PRIVATE miqos_core)
+    add_test(NAME resources.budgets COMMAND budget_test)
+
+    add_executable(nvml_probe_test tests/nvml_probe.cpp)
+    target_include_directories(nvml_probe_test PRIVATE src)
+    target_link_libraries(nvml_probe_test PRIVATE miqos_core)
+    add_test(NAME profile.nvml_fallback COMMAND nvml_probe_test)
 
     add_executable(profile_test tests/profile_test.cpp)
     target_link_libraries(profile_test PRIVATE miqos_core)

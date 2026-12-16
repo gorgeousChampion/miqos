@@ -1,8 +1,45 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
+
+enum class GpuKind { unknown, integrated, discrete };
+enum class GpuProbe { passive, windows, include_nvml };
+enum class MemoryErrorDomain { hresult, ntstatus, win32, nvml, validation };
+
+struct MemoryError {
+    std::string operation;
+    MemoryErrorDomain domain;
+    std::uint32_t code;
+};
+
+struct ProcessSegment {
+    std::uint64_t budget_bytes;
+    std::uint64_t usage_bytes;
+};
+
+struct AdapterUsage {
+    std::uint64_t committed_bytes;
+    std::uint64_t resident_bytes;
+};
+
+struct DeviceMemory {
+    std::uint64_t total_bytes;
+    std::uint64_t free_bytes;
+    std::uint64_t used_bytes;
+};
+
+// Each field is a separate query. Missing and measured zero are different.
+struct GpuMemorySnapshot {
+    std::optional<ProcessSegment> local;
+    std::optional<ProcessSegment> non_local;
+    std::optional<AdapterUsage> dedicated;
+    std::optional<AdapterUsage> shared;
+    std::optional<DeviceMemory> nvml;
+    std::vector<MemoryError> warnings;
+};
 
 struct GpuInfo {
     std::string model;
@@ -15,6 +52,9 @@ struct GpuInfo {
     std::uint64_t dedicated_video_bytes = 0;
     std::uint64_t dedicated_system_bytes = 0;
     std::uint64_t shared_system_bytes = 0;
+    GpuKind kind = GpuKind::unknown;
+    std::optional<std::uint32_t> physical_adapter_count;
+    GpuMemorySnapshot memory;
 };
 
 struct GpuError {
@@ -29,4 +69,4 @@ struct GpuProfile {
     bool discovery_complete = false;
 };
 
-[[nodiscard]] GpuProfile detect_gpus();
+[[nodiscard]] GpuProfile detect_gpus(GpuProbe probe = GpuProbe::passive);

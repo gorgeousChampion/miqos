@@ -57,4 +57,4 @@ struct HardwareError {
 using HardwareResult =
     std::variant<HardwareProfile, HardwareError>;
 
-[[nodiscard]] HardwareResult detect_hardware();
+[[nodiscard]] HardwareResult detect_hardware(GpuProbe probe = GpuProbe::passive);

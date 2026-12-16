@@ -5,7 +5,7 @@
 #include <set>
 
 int main() {
-    const auto result = detect_hardware();
+    const auto result = detect_hardware(GpuProbe::windows);
     if (const auto* error = std::get_if<HardwareError>(&result)) {
         std::cerr << error->message << " (" << error->system_error << ")\n";
         return EXIT_FAILURE;
@@ -48,6 +48,13 @@ int main() {
 
     std::set<std::uint64_t> identifiers;
     for (const auto& adapter : gpu.adapters) {
+        const auto& memory = adapter.memory;
+        if (memory.nvml || (memory.warnings.empty() &&
+            (!memory.local || !memory.non_local || !memory.dedicated || !memory.shared ||
+             adapter.kind == GpuKind::unknown || !adapter.physical_adapter_count))) {
+            std::cerr << "Unexpected provider or missing memory diagnostics\n";
+            return EXIT_FAILURE;
+        }
         if (adapter.model.empty() || !identifiers.insert(adapter.adapter_luid).second) {
             std::cerr << "Missing adapter name or duplicate adapter LUID\n";
             return EXIT_FAILURE;

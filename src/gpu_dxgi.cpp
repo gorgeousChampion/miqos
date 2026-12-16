@@ -1,7 +1,9 @@
 #include "gpu.hpp"
+#include "gpu_nvml.hpp"
 
 #include <windows.h>
-#include <dxgi.h>
+#include <dxgi1_4.h>
+#include <dxcore.h>
 #include <wrl/client.h>
 
 #include <utility>
@@ -67,8 +69,77 @@ static std::uint64_t convert_luid(const LUID& luid) {
         static_cast<std::uint64_t>(luid.LowPart);
 }
 
+static bool query_ok(GpuInfo& gpu, const char* operation, HRESULT hr) {
+    if (SUCCEEDED(hr)) {
+        return true;
+    }
+    gpu.memory.warnings.push_back({
+        operation, MemoryErrorDomain::hresult, static_cast<std::uint32_t>(hr)
+    });
+    return false;
+}
+
+static void read_process_budgets(GpuInfo& gpu, const ComPtr<IDXGIAdapter1>& adapter) {
+    ComPtr<IDXGIAdapter3> budget;
+    if (!query_ok(gpu, "IDXGIAdapter3", adapter.As(&budget))) {
+        return;
+    }
+    const auto read = [&](DXGI_MEMORY_SEGMENT_GROUP group, const char* label,
+                          std::optional<ProcessSegment>& dest) {
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        if (!dest && query_ok(gpu, label, budget->QueryVideoMemoryInfo(0, group, &info))) {
+            dest = ProcessSegment{info.Budget, info.CurrentUsage};
+        }
+    };
+    read(DXGI_MEMORY_SEGMENT_GROUP_LOCAL, "DXGI local", gpu.memory.local);
+    read(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, "DXGI non-local", gpu.memory.non_local);
+}
+
+static void read_adapter_usage(GpuInfo& gpu, IDXCoreAdapterFactory& factory,
+                               const LUID& luid, GpuProbe probe) {
+    ComPtr<IDXCoreAdapter> adapter;
+    if (!query_ok(gpu, "DXCore adapter lookup",
+                  factory.GetAdapterByLuid(luid, adapter.GetAddressOf()))) {
+        return;
+    }
+    bool integrated = false;
+    if (query_ok(gpu, "DXCore IsIntegrated",
+                 adapter->GetProperty(DXCoreAdapterProperty::IsIntegrated, &integrated))) {
+        gpu.kind = integrated ? GpuKind::integrated : GpuKind::discrete;
+    }
+    std::uint32_t count = 0;
+    if (query_ok(gpu, "DXCore PhysicalAdapterCount",
+                 adapter->GetProperty(DXCoreAdapterProperty::PhysicalAdapterCount, &count))) {
+        gpu.physical_adapter_count = count;
+    }
+    if (probe != GpuProbe::passive) {
+        const auto segment = [&](DXCoreSegmentGroup group, const char* label,
+                                 std::optional<ProcessSegment>& dest) {
+            const DXCoreAdapterMemoryBudgetNodeSegmentGroup node{0, group};
+            DXCoreAdapterMemoryBudget info{};
+            if (query_ok(gpu, label, adapter->QueryState(
+                    DXCoreAdapterState::AdapterMemoryBudget, &node, &info))) {
+                dest = ProcessSegment{info.budget, info.currentUsage};
+            }
+        };
+        segment(DXCoreSegmentGroup::Local, "DXCore local", gpu.memory.local);
+        segment(DXCoreSegmentGroup::NonLocal, "DXCore non-local", gpu.memory.non_local);
+    }
+    const auto read = [&](DXCoreMemoryType type, const char* label,
+                          std::optional<AdapterUsage>& dest) {
+        const DXCoreMemoryQueryInput input{0, type};
+        DXCoreMemoryUsage usage{};
+        if (query_ok(gpu, label, adapter->QueryState(
+                DXCoreAdapterState::AdapterMemoryUsageBytes, &input, &usage))) {
+            dest = AdapterUsage{usage.committed, usage.resident};
+        }
+    };
+    read(DXCoreMemoryType::Dedicated, "DXCore dedicated", gpu.memory.dedicated);
+    read(DXCoreMemoryType::Shared, "DXCore shared", gpu.memory.shared);
+}
+
 // Enumerate hardware graphics adapters.
-GpuProfile detect_gpus() {
+GpuProfile detect_gpus(GpuProbe probe) {
     GpuProfile profile{};
 
     ComPtr<IDXGIFactory1> factory;
@@ -85,6 +156,9 @@ GpuProfile detect_gpus() {
 
         return profile;
     }
+
+    ComPtr<IDXCoreAdapterFactory> core;
+    const HRESULT core_result = DXCoreCreateAdapterFactory(core.GetAddressOf());
 
     for (UINT index = 0; ; ++index) {
         ComPtr<IDXGIAdapter1> adapter;
@@ -153,8 +227,17 @@ GpuProfile detect_gpus() {
         gpu.shared_system_bytes =
             desc.SharedSystemMemory;
 
+        if (query_ok(gpu, "DXCore factory", core_result)) {
+            read_adapter_usage(gpu, *core.Get(), desc.AdapterLuid, probe);
+        }
+        if (probe != GpuProbe::passive && (!gpu.memory.local || !gpu.memory.non_local)) {
+            read_process_budgets(gpu, adapter);
+        }
         profile.adapters.push_back(std::move(gpu));
     }
 
+    if (probe == GpuProbe::include_nvml) {
+        probe_nvml(profile.adapters);
+    }
     return profile;
 }

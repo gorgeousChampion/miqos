@@ -1,4 +1,7 @@
-#include "hardware.hpp"
+#include "budget.hpp"
+#include <charconv>
+#include <limits>
+#include <string_view>
 #include <iostream>
 #include <iomanip>
 #include <exception>
@@ -47,7 +50,74 @@ static const char* gpu_vendor_name(
     }
 }
 
-static void print_gpus(const GpuProfile& profile) {
+static void print_budget(const miqos::Budget& budget, miqos::MemoryLimits limits) {
+    std::cout << "Headroom estimate: ";
+    if (budget.headroom_bytes) {
+        std::cout << *budget.headroom_bytes / miqos::mib << " MiB\n";
+    } else {
+        std::cout << "unknown (placement disabled)\n";
+    }
+    std::cout << "Cap / reserve / safety margin (MiB): "
+              << limits.cap_bytes / miqos::mib << " / "
+              << limits.reserve_bytes / miqos::mib << " / "
+              << budget.margin_bytes / miqos::mib << '\n'
+              << "Inference allowance: " << budget.allowed_bytes / miqos::mib << " MiB\n";
+}
+
+static void print_memory(const GpuInfo& gpu) {
+    const auto& memory = gpu.memory;
+    const auto segment = [](const char* name, const std::optional<ProcessSegment>& info) {
+        std::cout << name << " OS budget / process usage (MiB): ";
+        if (info) {
+            std::cout << info->budget_bytes / miqos::mib << " / "
+                      << info->usage_bytes / miqos::mib << '\n';
+        } else {
+            std::cout << "unknown\n";
+        }
+    };
+    const auto usage = [](const char* name, const std::optional<AdapterUsage>& info) {
+        std::cout << name << " adapter committed / resident (MiB): ";
+        if (info) {
+            std::cout << info->committed_bytes / miqos::mib << " / "
+                      << info->resident_bytes / miqos::mib << '\n';
+        } else {
+            std::cout << "unknown\n";
+        }
+    };
+    std::cout << "Adapter type: " << (gpu.kind == GpuKind::integrated ? "integrated (shares RAM)" :
+                 gpu.kind == GpuKind::discrete ? "discrete" : "unknown") << '\n';
+    if (gpu.physical_adapter_count != 1u) {
+        std::cout << "Node 0 only, linked or unknown node count\n";
+    }
+    segment("Local", memory.local);
+    segment("Non-local", memory.non_local);
+    usage("Dedicated", memory.dedicated);
+    usage("Shared", memory.shared);
+    if (memory.nvml) {
+        const auto& device = *memory.nvml;
+        std::cout << "NVML physical VRAM total / used (including reserved) / free (MiB): "
+                  << device.total_bytes / miqos::mib << " / "
+                  << device.used_bytes / miqos::mib << " / "
+                  << device.free_bytes / miqos::mib << '\n';
+    } else {
+        std::cout << "Physical VRAM: unverified\n";
+    }
+    for (const auto& warning : memory.warnings) {
+        const char* domain = "validation";
+        switch (warning.domain) {
+            case MemoryErrorDomain::hresult: domain = "HRESULT"; break;
+            case MemoryErrorDomain::ntstatus: domain = "NTSTATUS"; break;
+            case MemoryErrorDomain::win32: domain = "Win32"; break;
+            case MemoryErrorDomain::nvml: domain = "NVML"; break;
+            case MemoryErrorDomain::validation: break;
+        }
+        std::cout << "Memory warning: " << warning.operation << " (" << domain
+                  << " 0x" << std::hex << warning.code << std::dec << ")\n";
+    }
+}
+
+static void print_gpus(const GpuProfile& profile, const miqos::Resources& resources,
+                       miqos::MemoryLimits limits) {
     constexpr double gib = 1024.0 * 1024 * 1024;
 
     std::cout << "\n--- GRAPHICS ---\n";
@@ -61,7 +131,9 @@ static void print_gpus(const GpuProfile& profile) {
                     : "Incomplete")
               << '\n';
 
-    for (const auto& gpu : profile.adapters) {
+    std::cout << "Each adapter is a separate option. Shared allocations also consume RAM.\n";
+    for (std::size_t i = 0; i < profile.adapters.size(); ++i) {
+        const auto& gpu = profile.adapters[i];
         std::cout << "\nGPU model: "
                   << gpu.model << '\n';
 
@@ -83,7 +155,7 @@ static void print_gpus(const GpuProfile& profile) {
 
         std::cout << std::fixed << std::setprecision(2);
 
-        std::cout << "Dedicated video memory: "
+        std::cout << "DXGI dedicated video capacity: "
                   << gpu.dedicated_video_bytes / gib
                   << " GiB\n";
 
@@ -91,9 +163,15 @@ static void print_gpus(const GpuProfile& profile) {
                   << gpu.dedicated_system_bytes / gib
                   << " GiB\n";
 
-        std::cout << "Shared system memory: "
+        std::cout << "Shared system memory limit: "
                   << gpu.shared_system_bytes / gib
                   << " GiB\n";
+        print_memory(gpu);
+        print_budget(resources.options[i].memory, limits);
+        if (gpu.kind == GpuKind::integrated) {
+            std::cout << "Combined host + GPU limit: "
+                      << resources.options[i].host_limit_bytes / miqos::mib << " MiB\n";
+        }
     }
 
     for (const auto& error : profile.errors) {
@@ -189,11 +267,74 @@ static void print_hardware(const HardwareProfile& profile) {
               << feature_status(cpu.features.avx512f) << '\n';
 }
 
-int main() {
+static void usage() {
+    std::cout << "miqos [--ram-mib N] [--gpu-mib N] [--reserve-ram-mib N] "
+                 "[--reserve-gpu-mib N]\n"
+                 "      [--mode responsive|balanced|throughput] [--live] [--nvml]\n"
+                 "Caps and extra reserves default to zero. Default mode is balanced.\n"
+                 "GPU cap applies to one adapter at a time. A nonzero GPU cap or --live\n"
+                 "requests OS budgets. --nvml adds NVIDIA readings. Both can wake GPUs.\n";
+}
+
+static bool parse_options(int argc, char** argv, miqos::ResourcePolicy& policy, GpuProbe& probe) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view option = argv[i];
+        if (option == "--live") {
+            if (probe == GpuProbe::passive) probe = GpuProbe::windows;
+            continue;
+        }
+        if (option == "--nvml") {
+            probe = GpuProbe::include_nvml;
+            continue;
+        }
+        if (++i == argc) return false;
+        const std::string_view value = argv[i];
+        if (option == "--mode") {
+            if (value == "responsive") policy.responsiveness = miqos::Responsiveness::responsive;
+            else if (value == "balanced") policy.responsiveness = miqos::Responsiveness::balanced;
+            else if (value == "throughput") policy.responsiveness = miqos::Responsiveness::throughput;
+            else return false;
+            continue;
+        }
+        std::uint64_t amount = 0;
+        const auto end = value.data() + value.size();
+        const auto parsed = std::from_chars(value.data(), end, amount);
+        if (parsed.ec != std::errc{} || parsed.ptr != end ||
+            amount > std::numeric_limits<std::uint64_t>::max() / miqos::mib) {
+            return false;
+        }
+        amount *= miqos::mib;
+        if (option == "--ram-mib") policy.ram.cap_bytes = amount;
+        else if (option == "--gpu-mib") policy.gpu.cap_bytes = amount;
+        else if (option == "--reserve-ram-mib") policy.ram.reserve_bytes = amount;
+        else if (option == "--reserve-gpu-mib") policy.gpu.reserve_bytes = amount;
+        else return false;
+    }
+    return true;
+}
+
+int main(int argc, char** argv) {
     std::cout << "miqos - Hardware Profiler\n\n";
 
     try {
-        const HardwareResult result = detect_hardware();
+        miqos::ResourcePolicy policy;
+        GpuProbe probe = GpuProbe::passive;
+        if (argc == 2 && std::string_view(argv[1]) == "--help") {
+            usage();
+            return EXIT_SUCCESS;
+        }
+        if (!parse_options(argc, argv, policy, probe)) {
+            std::cerr << "Invalid resource options. Use whole, non-negative MiB.\n";
+            usage();
+            return EXIT_FAILURE;
+        }
+        if (probe == GpuProbe::passive && policy.gpu.cap_bytes > 0) {
+            probe = GpuProbe::windows;
+        }
+        if (probe == GpuProbe::passive) {
+            std::cout << "OS GPU budgets skipped. Use --live to query them.\n";
+        }
+        const HardwareResult result = detect_hardware(probe);
 
         if (const auto* error =
                 std::get_if<HardwareError>(&result)) {
@@ -212,8 +353,16 @@ int main() {
         const auto& profile =
             std::get<HardwareProfile>(result);
 
+        const auto resources = miqos::budget_resources(profile, policy);
         print_hardware(profile);
-        print_gpus(profile.gpu);
+        std::cout << "\n--- RAM BUDGET ---\n";
+        print_budget(resources.ram, policy.ram);
+        print_gpus(profile.gpu, resources, policy.gpu);
+        std::cout << "\nSnapshot only. Zero caps disable use. See --help for options.\n";
+        if (!std::cout.flush()) {
+            std::cerr << "Failed to write hardware report\n";
+            return EXIT_FAILURE;
+        }
 
         return EXIT_SUCCESS;
     }
