@@ -12,6 +12,7 @@ endif()
 
 add_library(miqos_core STATIC
     src/budget.cpp
+    src/gguf.cpp
     src/hardware.cpp
     src/gpu_dxgi.cpp
     src/gpu_nvml.cpp
@@ -19,11 +20,26 @@ add_library(miqos_core STATIC
 target_include_directories(miqos_core PUBLIC include)
 target_link_libraries(miqos_core PRIVATE dxgi dxcore gdi32)
 
-add_executable(miqos src/main.cpp)
+add_executable(miqos src/main.cpp src/inspect_cli.cpp)
 target_link_libraries(miqos PRIVATE miqos_core)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(gguf_test tests/gguf_test.cpp)
+    target_link_libraries(gguf_test PRIVATE miqos_core)
+    add_executable(gguf_benchmark benchmarks/gguf.cpp)
+    target_include_directories(gguf_benchmark PRIVATE tests)
+    target_link_libraries(gguf_benchmark PRIVATE miqos_core)
+    add_test(NAME gguf.reader COMMAND gguf_test)
+    set(mixed_file "mixed fixture-$<CONFIG>.gguf")
+    add_test(NAME gguf.fixture COMMAND gguf_test "${mixed_file}")
+    set_tests_properties(gguf.fixture PROPERTIES FIXTURES_SETUP mixed)
+    add_test(NAME gguf.cli COMMAND miqos inspect "${mixed_file}")
+    set_tests_properties(gguf.cli PROPERTIES FIXTURES_REQUIRED mixed
+        PASS_REGULAR_EXPRESSION "Estimated dense FP16 KV bytes/token: 131072")
+    add_test(NAME gguf.invalid COMMAND miqos inspect "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt")
+    set_tests_properties(gguf.invalid PROPERTIES WILL_FAIL TRUE)
+
     add_test(NAME cli.smoke COMMAND miqos)
     add_test(NAME cli.redirected COMMAND ${CMAKE_COMMAND}
         -DCLI=$<TARGET_FILE:miqos> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/redirected.cmake)

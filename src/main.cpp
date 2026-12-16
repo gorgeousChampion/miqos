@@ -1,5 +1,5 @@
 #include "budget.hpp"
-#include <charconv>
+#include "inspect_cli.hpp"
 #include <limits>
 #include <string_view>
 #include <iostream>
@@ -273,7 +273,8 @@ static void print_hardware(const HardwareProfile& profile) {
 }
 
 static void usage() {
-    std::cout << "miqos [--ram-mib N] [--gpu-mib N] [--reserve-ram-mib N] "
+    std::cout << "miqos inspect <file.gguf>\n"
+                 "miqos [--ram-mib N] [--gpu-mib N] [--reserve-ram-mib N] "
                  "[--reserve-gpu-mib N]\n"
                  "      [--mode responsive|balanced|throughput] [--live] [--nvml]\n"
                  "Caps and extra reserves default to zero. Default mode is balanced.\n"
@@ -281,50 +282,56 @@ static void usage() {
                  "requests OS budgets. --nvml adds NVIDIA readings. Both can wake GPUs.\n";
 }
 
-static bool parse_options(int argc, char** argv, miqos::ResourcePolicy& policy, GpuProbe& probe) {
+static bool parse_options(int argc, wchar_t** argv, miqos::ResourcePolicy& policy, GpuProbe& probe) {
     for (int i = 1; i < argc; ++i) {
-        const std::string_view option = argv[i];
-        if (option == "--live") {
+        const std::wstring_view option = argv[i];
+        if (option == L"--live") {
             if (probe == GpuProbe::passive) probe = GpuProbe::windows;
             continue;
         }
-        if (option == "--nvml") {
+        if (option == L"--nvml") {
             probe = GpuProbe::include_nvml;
             continue;
         }
         if (++i == argc) return false;
-        const std::string_view value = argv[i];
-        if (option == "--mode") {
-            if (value == "responsive") policy.responsiveness = miqos::Responsiveness::responsive;
-            else if (value == "balanced") policy.responsiveness = miqos::Responsiveness::balanced;
-            else if (value == "throughput") policy.responsiveness = miqos::Responsiveness::throughput;
+        const std::wstring_view value = argv[i];
+        if (option == L"--mode") {
+            if (value == L"responsive") policy.responsiveness = miqos::Responsiveness::responsive;
+            else if (value == L"balanced") policy.responsiveness = miqos::Responsiveness::balanced;
+            else if (value == L"throughput") policy.responsiveness = miqos::Responsiveness::throughput;
             else return false;
             continue;
         }
         std::uint64_t amount = 0;
-        const auto end = value.data() + value.size();
-        const auto parsed = std::from_chars(value.data(), end, amount);
-        if (parsed.ec != std::errc{} || parsed.ptr != end ||
-            amount > std::numeric_limits<std::uint64_t>::max() / miqos::mib) {
-            return false;
+        constexpr auto max_mib = std::numeric_limits<std::uint64_t>::max() / miqos::mib;
+        if (value.empty()) return false;
+        for (const auto c : value) {
+            if (c < L'0' || c > L'9') return false;
+            const auto digit = static_cast<unsigned>(c - L'0');
+            if (amount > (max_mib - digit) / 10) return false;
+            amount = amount * 10 + digit;
         }
         amount *= miqos::mib;
-        if (option == "--ram-mib") policy.ram.cap_bytes = amount;
-        else if (option == "--gpu-mib") policy.gpu.cap_bytes = amount;
-        else if (option == "--reserve-ram-mib") policy.ram.reserve_bytes = amount;
-        else if (option == "--reserve-gpu-mib") policy.gpu.reserve_bytes = amount;
+        if (option == L"--ram-mib") policy.ram.cap_bytes = amount;
+        else if (option == L"--gpu-mib") policy.gpu.cap_bytes = amount;
+        else if (option == L"--reserve-ram-mib") policy.ram.reserve_bytes = amount;
+        else if (option == L"--reserve-gpu-mib") policy.gpu.reserve_bytes = amount;
         else return false;
     }
     return true;
 }
 
-int main(int argc, char** argv) {
-    std::cout << "miqos - Hardware Profiler\n\n";
-
+int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc > 1 && std::wstring_view(argv[1]) == L"inspect") {
+            if (argc == 3) return inspect_file(argv[2]);
+            usage();
+            return EXIT_FAILURE;
+        }
+        std::cout << "miqos - Hardware Profiler\n\n";
         miqos::ResourcePolicy policy;
         GpuProbe probe = GpuProbe::passive;
-        if (argc == 2 && std::string_view(argv[1]) == "--help") {
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--help") {
             usage();
             return EXIT_SUCCESS;
         }

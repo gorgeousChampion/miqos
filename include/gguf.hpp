@@ -1,0 +1,69 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <istream>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace miqos::gguf {
+
+enum class ErrorKind { io, malformed, unsupported, limit };
+
+struct Error {
+    ErrorKind kind;
+    std::string message;
+};
+
+struct Tensor {
+    std::string name;
+    std::array<std::uint64_t, 4> dimensions{};
+    std::uint32_t rank{};
+    std::uint32_t type_id{};
+    std::string_view encoding; // static name
+    std::uint64_t offset{};    // relative to data_offset
+    std::uint64_t elements{};
+    std::uint64_t bytes{};
+};
+
+struct Split {
+    std::uint16_t index; // zero-based
+    std::uint16_t count;
+    std::optional<std::uint64_t> total_tensors;
+};
+
+struct Attention {
+    std::optional<std::uint64_t> context, layers, embedding, heads, kv_heads;
+    std::optional<std::uint64_t> key_length, value_length;
+};
+
+struct Inspection {
+    std::uint32_t version{};
+    std::uint64_t file_bytes{}, metadata_count{}, data_offset{};
+    std::uint32_t alignment = 32;
+    std::string architecture;
+    std::optional<std::string> artifact_type;
+    std::optional<std::uint32_t> file_type, quantization_version;
+    std::optional<Split> split;
+    Attention attention;
+    std::vector<Tensor> tensors;
+    // Exact totals for stored tensors in this file, excluding padding.
+    std::uint64_t stored_elements{}, weight_bytes{};
+    // Single-sequence, dense attention approximation. No runtime buffers.
+    std::optional<std::uint64_t> fp16_kv_bytes_per_token;
+    [[nodiscard]] std::optional<std::uint64_t> fp16_kv_bytes(std::uint64_t tokens) const;
+    std::vector<std::string> notes;
+};
+
+using Result = std::variant<Inspection, Error>;
+
+// Requires a seekable binary stream. Never requests tensor payloads.
+[[nodiscard]] Result inspect(std::istream& input);
+[[nodiscard]] Result inspect(const std::filesystem::path& path);
+[[nodiscard]] std::string_view file_type_name(std::uint32_t type);
+
+} // namespace miqos::gguf
