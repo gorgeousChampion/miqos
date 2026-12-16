@@ -41,13 +41,18 @@ inventory can still include notes about missing or unsupported features.
   length divided by attention heads when integral. The helper multiplies
   by a requested token count only within the declared context and without
   overflow. Training context is not a measured memory limit.
-- KV estimates are restricted to `llama`, `qwen2` and `qwen3` with usable
+- KV estimates cover `llama`, `qwen2`, `qwen3`, `qwen2moe` and `qwen3moe` with usable
   scalar dimensions. Unknown architectures, per-layer dimensions, declared
   non-model artifacts, sliding windows, empty inventories and multipart
   shards do not receive that estimate. The approximation excludes batching,
   allocator overhead, cache padding, model mapping, runtime workspaces and
-  engine-specific behavior. There is no placement recommendation or
-  guarantee of loadability.
+  engine-specific behavior. The separate [planner](recommendations.md)
+  requires additional evidence for placement. Neither promises loadability.
+- For planning the reader also records the tokenizer type, vocabulary count,
+  feed-forward and expert widths, total and active expert counts and model
+  labels. Optional name, fine-tuning, tokenizer and license labels must be
+  printable ASCII and at most 256 bytes. Other values are discarded. The
+  strings and tokenizer entries are untrusted declarations.
 
 ## Reader limits
 
@@ -76,4 +81,5 @@ These are local inspection limits. String values outside the inventory are
 consumed or skipped without allocating storage proportional to their
 declared length. The stream implementation and OS can read ahead. No
 tensor-sized buffer is requested. Revalidate any file that changes before
-use. See [benchmark 005](benchmarks/005-gguf.md) for the verification scope.
+use. See [benchmark 005](benchmarks/005-gguf.md) for synthetic checks and
+[validation 006](benchmarks/006-real-gguf.md) for two independent GGUFs.

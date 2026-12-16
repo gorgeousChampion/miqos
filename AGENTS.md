@@ -48,6 +48,13 @@ small fixtures in the build directory. Keep real models out of Git. See
 [GGUF support](docs/gguf.md) and [benchmark 005](docs/benchmarks/005-gguf.md)
 for the sparse test protocol.
 
+Use `miqos recommend --task math --ram-mib 4096 <file.gguf>` to plan
+offline. A positive GPU cap requests live Windows budgets and may load
+the system Vulkan runtime. Do not infer engine support from enumeration.
+See [recommendations](docs/recommendations.md) for policy and capability
+evidence, and [benchmark 007](docs/benchmarks/007-planning.md) for the
+test-only `recommend_benchmark`. Keep synthetic calibration data in tests.
+
 ## Engineering constraints
 
 - Use C++20, standard extensions disabled and MSVC /W4. Keep collection,
