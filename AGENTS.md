@@ -27,8 +27,17 @@ $env:Path = "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;$env:Pat
 ```powershell
 cmake -S . -B build/dev -G "Visual Studio 17 2022" -A x64
 cmake --build build/dev --config Release
+ctest --test-dir build/dev -C Release --output-on-failure --no-tests=error
 .\build\dev\Release\miqos.exe
+.\benchmarks\profile.ps1
+cmake --build build/dev --config Debug
+ctest --test-dir build/dev -C Debug --output-on-failure --no-tests=error
 ```
+
+Tests and the profiler benchmark are enabled by default. Configure a
+separate build directory with `-DBUILD_TESTING=OFF` for the CLI alone.
+The benchmark requires complete GPU discovery and accepts zero adapters.
+See [benchmark 002](docs/benchmarks/002-dxgi-profiler.md) for the protocol.
 
 ## Engineering constraints
 

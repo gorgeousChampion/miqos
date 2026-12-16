@@ -1,5 +1,10 @@
 # Miqos development roadmap
 
+**Current position** — Steps 0 and 1 are complete. The next deliverable is a
+resource budget that can explain how much memory Miqos can safely use. The
+profiler currently reports capacity and system RAM availability. Model
+recommendations and inference are still planned.
+
 ## Repository audit, 16 December 2026
 
 The starting point was `main` at `fc8f6f1`, matching the local tracking ref
@@ -55,7 +60,7 @@ for the selection rules, safety boundaries and resource targets.
 | Step | Deliverable | Exit evidence |
 |---|---|---|
 | 0. Audit | Reproduce the starting build and document the product contract | Complete above, including live CLI and test inventory |
-| 1. Profiler baseline | Share existing profiler code across CLI and test targets. Add CTest and a separate benchmark | Debug and Release checks for live profiles, absent and failing GPUs. Report full snapshot time separately from CLI lifetime |
+| 1. Profiler baseline | Share existing profiler code across CLI and test targets. Add CTest and a separate benchmark | Complete. Three checks passed in both Debug and Release, including simulated GPU failures. [Benchmark 002](docs/benchmarks/002-dxgi-profiler.md) separates snapshot time from CLI lifetime |
 | 2. Resource budgets | Query adapter memory budgets and usage alongside DXGI capacities. Apply RAM/VRAM caps, reservations and concurrent load | Synthetic low-memory, shared-memory, unknown, zero, overflow and mixed-adapter cases. Compare live snapshots and profiling cost |
 | 3. GGUF inventory | Read bounded metadata from local files and identify architecture, quantization, context and weight sizes | Valid hand-built fixtures, malformed offsets, truncation, oversized counts and unsupported formats. Measure scan time and peak memory |
 | 4. Offline recommendations | Combine task and quality metadata with budgets, engine capabilities and weight, buffer and KV estimates | Deterministic CPU-only, partial/full offload, context, responsiveness and no-fit cases. Time ranking and report estimates as provisional |
