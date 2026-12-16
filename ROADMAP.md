@@ -1,9 +1,10 @@
 # Miqos development roadmap
 
-**Current position** — Steps 0–2 have functional verification on Windows 11
+**Current position** — Steps 0–3 have functional verification on Windows 11
 x64. The first live OS budget query can exceed the one-second profiling
 target. [Resource limits](docs/memory.md) describe passive, live Windows and
-optional NVML snapshots. Step 3 has not started.
+optional NVML snapshots. [GGUF inspection](docs/gguf.md) has synthetic
+fixture coverage. Real model validation remains open. Step 4 has not started.
 
 ## Repository audit, 16 December 2026
 
@@ -61,8 +62,8 @@ for the selection rules, safety boundaries and resource targets.
 |---|---|---|
 | 0. Audit | Reproduce the starting build and document the product contract | Complete above, including live CLI and test inventory |
 | 1. Profiler baseline | Share existing profiler code across CLI and test targets. Add CTest and a separate benchmark | Complete. Three checks passed in both Debug and Release, including simulated GPU failures. [Benchmark 002](docs/benchmarks/002-dxgi-profiler.md) separates snapshot time from CLI lifetime |
-| 2. Resource budgets | Per-adapter usage and OS budgets, optional NVML, RAM and GPU caps, reserves and responsiveness | Eight tests passed in Debug and Release. [Benchmark 003](docs/benchmarks/003-memory-budgets.md) covers the hybrid laptop, first-query latency and NVML cost. AMD and multiple discrete GPUs still need hardware validation |
-| 3. GGUF inventory | Read bounded metadata from local files and identify architecture, quantization, context and weight sizes | Valid hand-built fixtures, malformed offsets, truncation, oversized counts and unsupported formats. Measure scan time and peak memory |
+| 2. Resource budgets | Per-adapter OS budgets, optional NVML, shared RAM and separate engine checks | [Benchmark 003](docs/benchmarks/003-memory-budgets.md) and [review 004](docs/benchmarks/004-memory-review.md) cover the hybrid laptop and warm/cold observations. AMD and multiple discrete GPUs still need hardware validation |
+| 3. GGUF inventory | Inspect local GGUF metadata, tensor sizes and context. Estimate dense FP16 KV storage | Complete on synthetic fixtures. 13 tests passed in Debug and Release. [Benchmark 005](docs/benchmarks/005-gguf.md) covers malformed files, mixed quantization and a sparse 1 GiB payload |
 | 4. Offline recommendations | Combine task and quality metadata with budgets, engine capabilities and weight, buffer and KV estimates | Deterministic CPU-only, partial/full offload, context, responsiveness and no-fit cases. Time ranking and report estimates as provisional |
 | 5. llama.cpp execution | Run a trusted local engine and compatible GGUF through a small backend interface | Test argument handling, cancellation, failure and cleanup. Measure a real CPU run, then supported GPU runs, and compare predicted and observed peaks |
 | 6. Calibration and alternatives | Run bounded trials and cache results by hardware, driver, model, workload and engine version | Repeated matched trials, invalidation tests, pressure rollback and task quality checks. Publish gains or retain the baseline |

@@ -43,6 +43,11 @@ Live modes and the live CTest cases can wake discrete GPUs. No CUDA or
 NVML SDK is required. See [resource limits](docs/memory.md) and
 [benchmark 003](docs/benchmarks/003-memory-budgets.md) for the protocol.
 
+Use `miqos inspect <file.gguf>` for directory inspection. CTest generates
+small fixtures in the build directory. Keep real models out of Git. See
+[GGUF support](docs/gguf.md) and [benchmark 005](docs/benchmarks/005-gguf.md)
+for the sparse test protocol.
+
 ## Engineering constraints
 
 - Use C++20, standard extensions disabled and MSVC /W4. Keep collection,

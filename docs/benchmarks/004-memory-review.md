@@ -63,3 +63,9 @@ checks ten redirected reports per configuration through a second capture
 path, including exit status and the report trailer. The benchmark now also
 rejects missing trailers. The original zero-byte event remains unexplained.
 The flush check detects write errors but does not prove a cause or fix.
+
+As a follow-up control, a separate Release build from `2e33300` with the
+explicit flush block removed was alternated with the original Release
+executable for 100 live launches each. Both groups produced complete
+reports through the same redirected pipes. Keep the regression and
+investigate any recurrence with process exit and capture diagnostics.
