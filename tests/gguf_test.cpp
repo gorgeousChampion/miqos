@@ -48,6 +48,20 @@ int main(int argc, char** argv) {
     CHECK(model.tensors[1].bytes == 32 && model.tensors[1].encoding == "F32");
     CHECK(model.file_type && file_type_name(*model.file_type) == "Q4_K_M");
     CHECK(model.attention.context == 8192ULL && model.attention.kv_heads == 8ULL);
+    CHECK(model.vocabulary == 2);
+    const auto expert = std::get<Inspection>(parse(header(0, 9) + arch("qwen3moe") +
+        field("general.name", 8, text("Example Instruct")) + field("general.finetune", 8, text("Math")) +
+        field("general.license", 8, text("apache-2.0")) + field("tokenizer.ggml.model", 8, text("gpt2")) +
+        field("qwen3moe.feed_forward_length", 4, u32(8192)) +
+        field("qwen3moe.expert_feed_forward_length", 4, u32(2048)) +
+        field("qwen3moe.expert_count", 4, u32(32)) + field("qwen3moe.expert_used_count", 4, u32(4))));
+    CHECK(expert.name == "Example Instruct" && expert.finetune == "Math" && expert.license == "apache-2.0");
+    CHECK(expert.tokenizer == "gpt2" && expert.experts == 32 && expert.active_experts == 4);
+    CHECK(expert.feed_forward == 8192 && expert.expert_feed_forward == 2048);
+    const auto unsafe = std::get<Inspection>(parse(header(0, 4) + arch() +
+        field("general.name", 8, text("model\nInstruct")) + field("general.license", 8, text(Bytes(257, 'x'))) +
+        field("general.finetune", 8, text("ok"))));
+    CHECK(unsafe.name.empty() && unsafe.license.empty() && unsafe.finetune == "ok");
     CHECK(model.fp16_kv_bytes_per_token == 131072ULL && model.notes.empty());
     CHECK(model.fp16_kv_bytes(8192) == 1073741824ULL);
     CHECK(!model.fp16_kv_bytes(0) && !model.fp16_kv_bytes(8193));

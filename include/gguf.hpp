@@ -46,6 +46,9 @@ struct Inspection {
     std::uint64_t file_bytes{}, metadata_count{}, data_offset{};
     std::uint32_t alignment = 32;
     std::string architecture;
+    std::string name, finetune, license, tokenizer;
+    std::optional<std::uint64_t> vocabulary;
+    std::optional<std::uint64_t> experts, active_experts, feed_forward, expert_feed_forward;
     std::optional<std::string> artifact_type;
     std::optional<std::uint32_t> file_type, quantization_version;
     std::optional<Split> split;

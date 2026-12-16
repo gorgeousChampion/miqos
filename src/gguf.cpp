@@ -144,6 +144,20 @@ public:
         }
         return value;
     }
+
+    // Optional labels never control paths or commands. Discard unsafe or
+    // oversized values without rejecting an otherwise inspectable directory.
+    std::string label() {
+        const auto n = number<U64>();
+        if (n > 256) {
+            skip(n);
+            return {};
+        }
+        std::string value(static_cast<std::size_t>(n), '\0');
+        read(value.data(), n);
+        for (unsigned char c : value) if (c < 32 || c > 126) return {};
+        return value;
+    }
 };
 
 enum class Type : U32 {
@@ -193,10 +207,19 @@ Fields metadata(Reader& r, Inspection& info) {
         } else if (it->first == "general.type") {
             if (type != Type::string) invalid("Artifact type must be a string");
             info.artifact_type = r.name(128);
+        } else if (type == Type::string && it->first == "general.name") {
+            info.name = r.label();
+        } else if (type == Type::string && it->first == "general.license") {
+            info.license = r.label();
+        } else if (type == Type::string && it->first == "general.finetune") {
+            info.finetune = r.label();
+        } else if (type == Type::string && it->first == "tokenizer.ggml.model") {
+            info.tokenizer = r.label();
         } else if (type == Type::array) {
             const auto item_type = read_type(r);
             const auto count = r.number<U64>();
             if (count > max_array_items - items) limit("Too many metadata array elements");
+            if (item_type == Type::string && it->first == "tokenizer.ggml.tokens") info.vocabulary = count;
             items += count;
             skip_values(r, item_type, count);
         } else if (type == Type::u32 || type == Type::i32) {
@@ -250,7 +273,8 @@ void decode_metadata(Inspection& info, const Fields& fields, U64 tensors) {
         return;
     }
     const auto& arch = info.architecture;
-    bool compatible = arch == "llama" || arch == "qwen2" || arch == "qwen3";
+    bool compatible = arch == "llama" || arch == "qwen2" || arch == "qwen3" ||
+                      arch == "qwen2moe" || arch == "qwen3moe";
     if (!compatible) info.notes.emplace_back("Unsupported architecture for KV estimates");
     if (info.artifact_type && *info.artifact_type != "model") {
         compatible = false;
@@ -281,6 +305,10 @@ void decode_metadata(Inspection& info, const Fields& fields, U64 tensors) {
                       number(".embedding_length"), number(".attention.head_count"),
                       number(".attention.head_count_kv"), number(".attention.key_length"),
                       number(".attention.value_length")};
+    info.experts = number(".expert_count");
+    info.active_experts = number(".expert_used_count");
+    info.feed_forward = number(".feed_forward_length");
+    info.expert_feed_forward = number(".expert_feed_forward_length");
     if (!compatible || (info.split && info.split->count > 1) || !tensors) return;
     const auto& a = info.attention;
     if (!a.layers || !a.heads || !a.embedding) {

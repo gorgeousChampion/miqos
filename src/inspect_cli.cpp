@@ -21,6 +21,8 @@ int inspect_file(const wchar_t* path) {
     }
     const auto& info = std::get<Inspection>(result);
     std::cout << "GGUF v" << info.version << " - single-file inspection\n";
+    if (!info.name.empty()) std::cout << "Model: " << info.name << '\n';
+    if (!info.license.empty()) std::cout << "Declared license: " << info.license << '\n';
     if (info.artifact_type) std::cout << "Artifact type: " << *info.artifact_type << '\n';
     if (info.split) {
         std::cout << "Shard: " << info.split->index + 1 << " of " << info.split->count << '\n';
@@ -60,6 +62,13 @@ int inspect_file(const wchar_t* path) {
     const auto& a = info.attention;
     show("Declared context (tokens)", a.context);
     show("Blocks", a.layers);
+    show("Feed-forward width", info.feed_forward);
+    show("Vocabulary entries", info.vocabulary);
+    if (info.experts) {
+        show("Experts", info.experts);
+        show("Experts per token", info.active_experts);
+        show("Expert width", info.expert_feed_forward);
+    }
     show("Embedding length", a.embedding);
     show("Attention heads", a.heads);
     show("Declared KV heads", a.kv_heads);
