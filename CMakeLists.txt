@@ -23,7 +23,7 @@ add_library(miqos_core STATIC
     src/gpu_nvml.cpp
 )
 target_include_directories(miqos_core PUBLIC include)
-target_link_libraries(miqos_core PRIVATE dxgi dxcore gdi32)
+target_link_libraries(miqos_core PRIVATE dxgi dxcore gdi32 powrprof)
 
 add_executable(miqos src/main.cpp src/inspect_cli.cpp)
 target_link_libraries(miqos PRIVATE miqos_core)
@@ -85,6 +85,7 @@ if(BUILD_TESTING)
 
     # Substitute the GPU provider without adding test hooks to production.
     add_executable(gpu_fallback_test tests/gpu_fallback_test.cpp src/hardware.cpp)
+    target_link_libraries(gpu_fallback_test PRIVATE powrprof)
     target_include_directories(gpu_fallback_test PRIVATE include)
     add_test(NAME profile.gpu_fallback COMMAND gpu_fallback_test)
 

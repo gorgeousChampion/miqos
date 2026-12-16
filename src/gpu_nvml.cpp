@@ -128,6 +128,15 @@ static void read_devices(std::span<GpuInfo> adapters, const Api& api, AddressLoo
             gpu.memory.warnings.push_back({"No unique NVML PCI match", MemoryErrorDomain::validation, 0});
             continue;
         }
+        auto& t = gpu.telemetry;
+        unsigned value{};
+        if (api.power_limit && api.power_limit(found->device, &value) == 0 && value)
+            t.enforced_mw = value;
+        if (api.draw && api.draw(found->device, &value) == 0) t.draw_mw = value;
+        if (api.clock && api.clock(found->device, 0, &value) == 0) t.graphics_mhz = value;
+        if (api.clock && api.clock(found->device, 2, &value) == 0) t.memory_mhz = value;
+        if (api.temperature && api.temperature(found->device, 0, &value) == 0 && value < 200)
+            t.temperature_deci_c = value * 10;
         DeviceMemory memory{};
         const auto status = api.memory(found->device, &memory);
         if (status != 0) {
@@ -185,6 +194,13 @@ void load(std::span<GpuInfo> adapters, decltype(&LoadLibraryExW) loader) {
         resolve("nvmlDeviceGetHandleByIndex_v2", api.handle) &&
         resolve("nvmlDeviceGetPciInfo_v3", api.pci) &&
         resolve("nvmlDeviceGetMemoryInfo", api.memory)) {
+        const auto optional = [&]<class Function>(const char* name, Function& function) {
+            function = std::bit_cast<Function>(GetProcAddress(library.module, name));
+        };
+        optional("nvmlDeviceGetEnforcedPowerLimit", api.power_limit);
+        optional("nvmlDeviceGetPowerUsage", api.draw);
+        optional("nvmlDeviceGetClockInfo", api.clock);
+        optional("nvmlDeviceGetTemperature", api.temperature);
         collect(adapters, api, windows_address);
     }
     if (const auto error = library.release()) {

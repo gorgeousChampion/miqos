@@ -118,6 +118,11 @@ static void print_memory(const GpuInfo& gpu) {
     }
 }
 
+static const char* platform_name(Platform p) {
+    return p == Platform::mobile ? "mobile" : p == Platform::desktop ? "desktop" : "unknown";
+}
+static std::string reading(auto value) { return value ? std::to_string(*value) : "unknown"; }
+
 static void print_gpus(const GpuProfile& profile, const miqos::Resources& resources,
                        miqos::MemoryLimits limits) {
     constexpr double gib = 1024.0 * 1024 * 1024;
@@ -139,6 +144,13 @@ static void print_gpus(const GpuProfile& profile, const miqos::Resources& resour
         const auto& gpu = profile.adapters[i];
         std::cout << "\nGPU model: "
                   << gpu.model << '\n';
+        const auto& t = gpu.telemetry;
+        std::cout << "GPU deployment (host inference): " << platform_name(gpu.deployment)
+                  << "\nPCI address: " << (gpu.pci_address.empty() ? "unknown" : gpu.pci_address)
+                  << "\nEnforced limit / draw (mW): " << reading(t.enforced_mw) << " / " << reading(t.draw_mw)
+                  << "\nGraphics / memory (MHz): " << reading(t.graphics_mhz) << " / " << reading(t.memory_mhz)
+                  << "\nMax memory bandwidth (bytes/s): " << reading(t.max_bandwidth_bps)
+                  << "\nTemperature (tenths C): " << reading(t.temperature_deci_c) << '\n';
 
         std::cout << "Vendor: "
                   << gpu_vendor_name(gpu.vendor_id)
@@ -218,6 +230,10 @@ static void print_hardware(const HardwareProfile& profile) {
 
     std::cout << "CPU model: "
               << cpu.model << '\n';
+    std::cout << "Platform: " << platform_name(profile.platform)
+              << "\nPower source: " << (!profile.ac_power ? "unknown" : *profile.ac_power ? "AC" : "battery")
+              << "\nWindows CPU max / current / limit (MHz): " << reading(cpu.max_mhz)
+              << " / " << reading(cpu.current_mhz) << " / " << reading(cpu.limit_mhz) << '\n';
 
     std::cout << "CPU architecture: "
               << architecture_name(cpu.architecture) << '\n';

@@ -103,6 +103,14 @@ int main() {
     failing.shutdown = [] { ++shutdowns; return 7; };
     nvml::collect({&gpu, 1}, failing, address);
     CHECK(shutdowns == 5 && gpu.memory.warnings.back().operation == "nvmlShutdown");
+    auto telemetry = api;
+    handles[0].bus = 1;
+    telemetry.power_limit = [](Device, unsigned* value) { *value = 80000; return 0; };
+    telemetry.draw = [](Device, unsigned*) { return 3; };
+    telemetry.clock = [](Device, unsigned domain, unsigned* value) { *value = domain ? 4000 : 500; return 0; };
+    nvml::collect({&gpu, 1}, telemetry, address);
+    CHECK(gpu.telemetry.enforced_mw == 80000u && !gpu.telemetry.draw_mw);
+    CHECK(gpu.telemetry.graphics_mhz == 500u && gpu.telemetry.memory_mhz == 4000u);
     CHECK(gpu.memory.warnings.back().code == 7);
     return EXIT_SUCCESS;
 }

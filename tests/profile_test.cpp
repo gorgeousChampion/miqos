@@ -11,7 +11,7 @@ int main() {
         return EXIT_FAILURE;
     }
 
-    const auto& [cpu, ram, gpu] = std::get<HardwareProfile>(result);
+    const auto& [cpu, ram, gpu, platform, ac] = std::get<HardwareProfile>(result);
     if (ram.total_bytes == 0 || ram.available_bytes > ram.total_bytes ||
         ram.utilization_percent > 100) {
         std::cerr << "Invalid physical memory snapshot\n";

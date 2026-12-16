@@ -86,6 +86,18 @@ struct Search {
     // mark can raise a requirement, never lower a modeled component.
     bool feasible(Plan& p, const GpuInfo* gpu, std::string& reason) {
         ++report.evaluated;
+        OperatingPoint power{hardware.platform, Platform::unknown, hardware.ac_power,
+                             hardware.cpu.max_mhz, hardware.cpu.limit_mhz, {}, {}};
+        if (gpu) {
+            power.gpu = gpu->deployment;
+            power.gpu_limit_mw = gpu->telemetry.enforced_mw;
+            power.gpu_max_bandwidth_bps = gpu->telemetry.max_bandwidth_bps;
+        }
+        if (p.target == Target::external && p.key.power != power) {
+            reason = "The platform or power conditions differ from the supplied evidence.";
+            return false;
+        }
+        p.key.power = power;
         const auto allocation = p.costs.allocation(p.key.luid);
         if (!allocation) {
             reason = "Memory estimate overflow.";

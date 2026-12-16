@@ -6,6 +6,12 @@
 #include <vector>
 
 enum class GpuKind { unknown, integrated, discrete };
+enum class Platform { unknown, desktop, mobile };
+
+struct GpuTelemetry {
+    std::optional<std::uint32_t> enforced_mw, draw_mw, graphics_mhz, memory_mhz, temperature_deci_c;
+    std::optional<std::uint64_t> max_bandwidth_bps; // bytes per second
+};
 enum class GpuProbe { passive, windows, include_nvml };
 enum class MemoryErrorDomain { hresult, ntstatus, win32, nvml, validation };
 
@@ -55,6 +61,10 @@ struct GpuInfo {
     GpuKind kind = GpuKind::unknown;
     std::optional<std::uint32_t> physical_adapter_count;
     GpuMemorySnapshot memory;
+    std::optional<bool> detachable;
+    Platform deployment = Platform::unknown;
+    std::string pci_address; // bus:device.function, no domain supplied by D3DKMT
+    GpuTelemetry telemetry;
 };
 
 struct GpuError {

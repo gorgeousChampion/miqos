@@ -78,6 +78,14 @@ struct Footprint {
 
 // Exact identity for future calibration. Distinct model packs, drivers,
 // builds, prompts, placements or cache policies must never share a timing.
+struct OperatingPoint {
+    Platform host{}, gpu{};
+    std::optional<bool> ac;
+    std::optional<Count> cpu_max_mhz, cpu_limit_mhz, gpu_limit_mw;
+    std::optional<Bytes> gpu_max_bandwidth_bps;
+    auto operator<=>(const OperatingPoint&) const = default;
+};
+
 struct Key {
     std::string model_revision, backend, build, machine_revision, workload_revision;
     std::string technique, cache;
@@ -85,6 +93,7 @@ struct Key {
     Count context{}, sequences{}, threads{}, layers{}, gpu_layers{}, cpu_expert_layers{};
     std::optional<Bytes> luid;
     bool cache_on_device{}, output_on_device{};
+    OperatingPoint power;
     auto operator<=>(const Key&) const = default;
 };
 

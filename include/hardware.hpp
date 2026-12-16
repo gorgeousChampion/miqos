@@ -34,6 +34,7 @@ struct CpuInfo {
     std::map<std::uint32_t, std::uint32_t> core_classes;
 
     CpuFeatures features;
+    std::optional<std::uint32_t> max_mhz, current_mhz, limit_mhz;
 };
 
 struct RamInfo {
@@ -47,6 +48,8 @@ struct HardwareProfile {
     CpuInfo cpu;
     RamInfo ram;
     GpuProfile gpu;
+    Platform platform = Platform::unknown;
+    std::optional<bool> ac_power;
 };
 
 struct HardwareError {

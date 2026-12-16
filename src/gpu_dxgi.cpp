@@ -4,11 +4,47 @@
 #include <windows.h>
 #include <dxgi1_4.h>
 #include <dxcore.h>
+#include <d3dkmthk.h>
+#include <cstdio>
 #include <wrl/client.h>
 
 #include <utility>
 
 using Microsoft::WRL::ComPtr;
+
+static void read_performance(GpuInfo& gpu, LUID luid) {
+    if (gpu.physical_adapter_count != 1u) return;
+    D3DKMT_OPENADAPTERFROMLUID open{};
+    open.AdapterLuid = luid;
+    if (D3DKMTOpenAdapterFromLuid(&open) < 0) return;
+    const auto read = [&](KMTQUERYADAPTERINFOTYPE type, auto& value) {
+        D3DKMT_QUERYADAPTERINFO query{};
+        query.hAdapter = open.hAdapter;
+        query.Type = type;
+        query.pPrivateDriverData = &value;
+        query.PrivateDriverDataSize = sizeof(value);
+        return D3DKMTQueryAdapterInfo(&query) >= 0;
+    };
+    D3DKMT_ADAPTER_PERFDATACAPS caps{};
+    D3DKMT_ADAPTER_PERFDATA perf{};
+    D3DKMT_ADAPTERADDRESS address{};
+    auto& t = gpu.telemetry;
+    if (read(KMTQAITYPE_ADAPTERPERFDATA_CAPS, caps) && caps.MaxMemoryBandwidth)
+        t.max_bandwidth_bps = caps.MaxMemoryBandwidth;
+    if (read(KMTQAITYPE_ADAPTERPERFDATA, perf)) {
+        if (perf.MemoryFrequency >= 1000000 && perf.MemoryFrequency < 100000000000ULL)
+            t.memory_mhz = static_cast<unsigned>(perf.MemoryFrequency / 1000000);
+        if (perf.Temperature && perf.Temperature < 2000) t.temperature_deci_c = perf.Temperature;
+    }
+    const bool pci = read(KMTQAITYPE_ADAPTERADDRESS, address);
+    D3DKMT_CLOSEADAPTER close{open.hAdapter};
+    D3DKMTCloseAdapter(&close);
+    if (pci && address.BusNumber <= 255 && address.DeviceNumber <= 31 && address.FunctionNumber <= 7) {
+        char text[16]{};
+        std::snprintf(text, sizeof(text), "%02x:%02x.%x", address.BusNumber, address.DeviceNumber, address.FunctionNumber);
+        gpu.pci_address = text;
+    }
+}
 
 // Convert a Windows adapter description to UTF-8.
 static bool convert_adapter_name(
@@ -113,6 +149,10 @@ static void read_adapter_usage(GpuInfo& gpu, IDXCoreAdapterFactory& factory,
         gpu.physical_adapter_count = count;
     }
     if (probe != GpuProbe::passive) {
+        bool detachable{};
+        if (SUCCEEDED(adapter->GetProperty(DXCoreAdapterProperty::IsDetachable, &detachable)))
+            gpu.detachable = detachable;
+        read_performance(gpu, luid);
         const auto segment = [&](DXCoreSegmentGroup group, const char* label,
                                  std::optional<ProcessSegment>& dest) {
             const DXCoreAdapterMemoryBudgetNodeSegmentGroup node{0, group};

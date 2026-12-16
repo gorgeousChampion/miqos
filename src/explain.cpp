@@ -67,6 +67,8 @@ std::string explain(const Plan& p, const Request& request, bool technical) {
     else out << "No matching speed measurements.";
     out << " Recheck budgets in the engine process before loading.\n";
     if (technical) {
+        if (k.power.ac) out << "  Power " << (*k.power.ac ? "AC" : "battery") << '\n';
+        if (k.power.gpu_limit_mw) out << "  Enforced GPU power limit " << *k.power.gpu_limit_mw << " mW\n";
         out << "  Build " << k.build << ", architecture " << p.architecture << ", " << k.technique
             << ", minimum weight precision " << p.weight_bits << " bits\n"
             << "  Estimated bytes (host / device)\n"

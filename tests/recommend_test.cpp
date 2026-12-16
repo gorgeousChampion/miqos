@@ -154,6 +154,10 @@ void placement() {
     auto& cap = c.r.limits.gpu.cap_bytes;
     const auto full = c.best();
     CHECK(full.key.gpu_layers == 4 && full.key.cache_on_device);
+    c.h.gpu.adapters[0].telemetry.enforced_mw = 80000;
+    const auto mobile = c.best();
+    c.h.gpu.adapters[0].telemetry.enforced_mw = 115000;
+    CHECK(mobile.key != c.best().key && mobile.key != full.key);
     CHECK(full.costs.host_weights == c.models[0].info.tensors[0].bytes);
     CHECK(full.costs.host_weights + full.costs.device_weights == c.models[0].info.weight_bytes);
     CHECK(full.costs.device_cache == 8 * mib && full.allocation.non_local_bytes == 64 * mib);
@@ -308,6 +312,12 @@ void ordering_and_evidence() {
     Calibration sample{cpu.key, 3, 40, 80, cpu.allocation, "synthetic test"};
     c.registry.calibration = {sample};
     CHECK(c.best().measured.has_value());
+    c.h.platform = Platform::mobile;
+    CHECK(!c.best().measured);
+    c.h.platform = Platform::unknown;
+    c.h.ac_power = false;
+    CHECK(!c.best().measured);
+    c.h.ac_power.reset();
     ++c.r.context;
     CHECK(!c.best().measured);
     --c.r.context;

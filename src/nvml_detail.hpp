@@ -27,6 +27,10 @@ struct Api {
     Status (*handle)(unsigned, Device*);
     Status (*pci)(Device, Pci*);
     Status (*memory)(Device, DeviceMemory*);
+    Status (*power_limit)(Device, unsigned*) = nullptr;
+    Status (*draw)(Device, unsigned*) = nullptr;
+    Status (*clock)(Device, unsigned, unsigned*) = nullptr;
+    Status (*temperature)(Device, unsigned, unsigned*) = nullptr;
 };
 
 struct Address {

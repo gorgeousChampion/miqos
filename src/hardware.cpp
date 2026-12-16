@@ -2,6 +2,7 @@
 #include "hardware.hpp"
 
 #include <windows.h>
+#include <powrprof.h>
 #include <intrin.h>
 #include <vector>
 #include <optional>
@@ -411,6 +412,26 @@ HardwareResult detect_hardware(GpuProbe probe) {
     }
 
     profile.gpu = detect_gpus(probe);
+    SYSTEM_POWER_STATUS power{};
+    if (GetSystemPowerStatus(&power) && power.ACLineStatus <= 1)
+        profile.ac_power = power.ACLineStatus == 1;
+    const auto role = PowerDeterminePlatformRoleEx(POWER_PLATFORM_ROLE_V2);
+    if (role == PlatformRoleMobile || role == PlatformRoleSlate) profile.platform = Platform::mobile;
+    if (role == PlatformRoleDesktop || role == PlatformRoleWorkstation) profile.platform = Platform::desktop;
+    for (auto& gpu : profile.gpu.adapters) {
+        if (gpu.kind == GpuKind::integrated || gpu.detachable == false) gpu.deployment = profile.platform;
+    }
+    // Windows reports throttle-adjusted values, not measured boost frequencies.
+    struct ProcessorPower { ULONG number, max, current, limit, max_idle, idle; };
+    std::vector<ProcessorPower> rows(profile.cpu.logical_processors);
+    if (!rows.empty() && CallNtPowerInformation(ProcessorInformation, nullptr, 0, rows.data(),
+        static_cast<ULONG>(rows.size() * sizeof(ProcessorPower))) == 0) {
+        for (const auto& row : rows) {
+            if (row.max > profile.cpu.max_mhz.value_or(0)) profile.cpu.max_mhz = row.max;
+            if (row.current > profile.cpu.current_mhz.value_or(0)) profile.cpu.current_mhz = row.current;
+            if (row.limit > profile.cpu.limit_mhz.value_or(0)) profile.cpu.limit_mhz = row.limit;
+        }
+    }
 
     // A sleeping adapter can delay live queries. Sample host RAM afterwards.
     if (auto error = detect_ram(profile.ram)) {
