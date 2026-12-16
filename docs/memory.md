@@ -60,7 +60,8 @@ uses the Windows adapter LUID to obtain the PCI bus, device and function.
 It requires a unique match on both sides and matching vendor and product
 IDs. Windows does not expose the domain in this query. Incomplete NVML
 enumeration or ambiguous addresses prevent unsafe matches. Handle lookup
-can initialize devices. The session shuts down and unloads on return.
+can initialize devices. Miqos balances initialization and releases its
+library reference. Windows can keep the DLL mapped after shutdown.
 
 NVML provides device total, used (including reserved) and free bytes.
 Windows manages allocations under WDDM. These readings can differ from
@@ -95,3 +96,21 @@ A snapshot cannot prevent later allocations by other programs. Recompute
 from fresh measurements before placement and after resource changes.
 These are planning limits. Enforcement during inference belongs to the
 future engine integration.
+
+## One placement per estimate
+
+`MemoryRequest` specifies disjoint host, local GPU and non-local GPU bytes
+for one adapter LUID. Use additional bytes only. Do not include host-backed
+GPU allocations twice or sum alternative placements. On integrated GPUs,
+local bytes consume RAM and non-local requests are rejected. On discrete
+GPUs, non-local bytes consume both the GPU allowance and the remaining
+host RAM allowance. They are also limited by the non-local OS budget less
+process use and the shared ceiling less adapter usage. Missing shared
+measurements prohibit non-local placement. No automatic spill is assumed.
+
+`fits` evaluates a plan for the measuring process. `fits_in_engine` requires
+the expected different PID and a fresh engine snapshot, and checks both
+plans separately. The engine must take its own measurements with the same
+policy before allocation. The caller must ensure freshness and identity.
+There is no live engine or cross-process transport yet. See the
+[correctness review](benchmarks/004-memory-review.md).

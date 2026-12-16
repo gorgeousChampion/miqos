@@ -141,6 +141,7 @@ static void read_adapter_usage(GpuInfo& gpu, IDXCoreAdapterFactory& factory,
 // Enumerate hardware graphics adapters.
 GpuProfile detect_gpus(GpuProbe probe) {
     GpuProfile profile{};
+    profile.query_process_id = GetCurrentProcessId();
 
     ComPtr<IDXGIFactory1> factory;
 

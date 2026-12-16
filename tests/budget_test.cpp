@@ -30,6 +30,7 @@ int main() {
     card.memory.local = ProcessSegment{7 * gib, gib};
     card.memory.non_local = ProcessSegment{maximum, 0};
     card.memory.dedicated = AdapterUsage{gib, gib};
+    card.memory.shared = AdapterUsage{gib, gib};
     GpuInfo integrated = card;
     integrated.adapter_luid = 43;
     integrated.kind = GpuKind::integrated;
@@ -39,6 +40,7 @@ int main() {
     second.adapter_luid = 44;
     second.memory.nvml = DeviceMemory{8 * gib, 3 * gib, 5 * gib};
     profile.gpu.adapters = {card, integrated, second};
+    profile.gpu.query_process_id = 10;
 
     const auto disabled = budget_resources(profile, {});
     CHECK(!disabled.fits(1, 0));
@@ -54,6 +56,33 @@ int main() {
     CHECK(result.options[1].memory.allowed_bytes == 4 * gib);
     CHECK(result.fits(gib + 512 * mib, 4 * gib, 43));
     CHECK(!result.fits(gib + 512 * mib + 1, 4 * gib, 43));
+    const MemoryRequest combined{5 * gib, 4 * gib, gib, 42};
+    CHECK(result.fits(combined));
+    CHECK(!result.fits({5 * gib + 1, 4 * gib, gib, 42}));
+    CHECK(!result.fits({5 * gib, 4 * gib + 1, gib, 42}));
+    CHECK(!result.fits({0, gib, 1, 43}));
+    CHECK(!result.fits({0, 0, 1, std::nullopt}));
+    CHECK(!result.fits({0, 1, maximum, 42}));
+    CHECK(!result.fits_in_engine(combined, 11, nullptr));
+    CHECK(!result.fits_in_engine(combined, 10, &result));
+    auto engine_profile = profile;
+    engine_profile.gpu.query_process_id = 11;
+    auto engine = budget_resources(engine_profile, policy);
+    CHECK(result.fits_in_engine(combined, 11, &engine));
+    CHECK(!result.fits_in_engine(combined, 12, &engine));
+    auto& memory = engine_profile.gpu.adapters.front().memory;
+    memory.non_local = ProcessSegment{gib, 1};
+    engine = budget_resources(engine_profile, policy);
+    CHECK(!result.fits_in_engine(combined, 11, &engine));
+    memory.non_local.reset();
+    CHECK(!budget_resources(engine_profile, policy).fits(combined));
+    memory = card.memory;
+    memory.shared->committed_bytes = 7 * gib + 1;
+    CHECK(!budget_resources(engine_profile, policy).fits(combined));
+    memory = card.memory;
+    memory.local->budget_bytes = gib;
+    engine = budget_resources(engine_profile, policy);
+    CHECK(!result.fits_in_engine(combined, 11, &engine));
 
     policy.responsiveness = Responsiveness::responsive;
     result = budget_resources(profile, policy);

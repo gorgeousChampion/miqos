@@ -25,6 +25,8 @@ target_link_libraries(miqos PRIVATE miqos_core)
 include(CTest)
 if(BUILD_TESTING)
     add_test(NAME cli.smoke COMMAND miqos)
+    add_test(NAME cli.redirected COMMAND ${CMAKE_COMMAND}
+        -DCLI=$<TARGET_FILE:miqos> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/redirected.cmake)
     add_test(NAME cli.limits COMMAND miqos --ram-mib 1024 --gpu-mib 2048
         --reserve-ram-mib 512 --reserve-gpu-mib 256 --mode responsive)
     set_tests_properties(cli.smoke PROPERTIES PASS_REGULAR_EXPRESSION "Snapshot only")
@@ -53,4 +55,6 @@ if(BUILD_TESTING)
 
     add_executable(profile_benchmark benchmarks/profile.cpp)
     target_link_libraries(profile_benchmark PRIVATE miqos_core)
+    add_executable(nvml_lifecycle benchmarks/nvml_lifecycle.cpp)
+    target_link_libraries(nvml_lifecycle PRIVATE miqos_core)
 endif()

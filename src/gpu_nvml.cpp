@@ -62,10 +62,11 @@ std::optional<Address> pci_address(const Pci& pci) {
 
 struct NvmlSession {
     const Api& api;
-    explicit NvmlSession(const Api& functions) : api(functions) {}
+    Status& result;
+    NvmlSession(const Api& functions, Status& status) : api(functions), result(status) {}
     NvmlSession(const NvmlSession&) = delete;
     NvmlSession& operator=(const NvmlSession&) = delete;
-    ~NvmlSession() { api.shutdown(); }
+    ~NvmlSession() { result = api.shutdown(); }
 };
 
 struct Library {
@@ -74,19 +75,21 @@ struct Library {
     Library(const Library&) = delete;
     Library& operator=(const Library&) = delete;
     ~Library() { if (module) FreeLibrary(module); }
+    DWORD release() {
+        const auto owned = module;
+        module = nullptr;
+        return FreeLibrary(owned) ? ERROR_SUCCESS : GetLastError();
+    }
 };
 
 } // namespace
 
-void collect(std::span<GpuInfo> adapters, const Api& api, AddressLookup lookup) {
+static void read_devices(std::span<GpuInfo> adapters, const Api& api, AddressLookup lookup) {
     const auto failed = [&](const char* name, Status status) {
         if (status == 0) return false;
         warn_all(adapters, {name, MemoryErrorDomain::nvml, static_cast<std::uint32_t>(status)});
         return true;
     };
-    if (failed("nvmlInit_v2", api.init())) return;
-    NvmlSession session{api};
-
     unsigned count = 0;
     if (failed("nvmlDeviceGetCount_v2", api.count(&count))) return;
     struct Entry {
@@ -139,6 +142,23 @@ void collect(std::span<GpuInfo> adapters, const Api& api, AddressLookup lookup) 
     }
 }
 
+void collect(std::span<GpuInfo> adapters, const Api& api, AddressLookup lookup) {
+    const Status init = api.init();
+    if (init != 0) {
+        warn_all(adapters, {"nvmlInit_v2", MemoryErrorDomain::nvml, static_cast<std::uint32_t>(init)});
+        return;
+    }
+    Status shutdown = 0;
+    {
+        NvmlSession session{api, shutdown};
+        read_devices(adapters, api, lookup);
+    }
+    if (shutdown != 0) {
+        warn_all(adapters, {"nvmlShutdown", MemoryErrorDomain::nvml,
+                            static_cast<std::uint32_t>(shutdown)});
+    }
+}
+
 void load(std::span<GpuInfo> adapters, decltype(&LoadLibraryExW) loader) {
     for (auto& gpu : adapters) gpu.memory.nvml.reset();
     if (std::none_of(adapters.begin(), adapters.end(), eligible)) return;
@@ -166,6 +186,9 @@ void load(std::span<GpuInfo> adapters, decltype(&LoadLibraryExW) loader) {
         resolve("nvmlDeviceGetPciInfo_v3", api.pci) &&
         resolve("nvmlDeviceGetMemoryInfo", api.memory)) {
         collect(adapters, api, windows_address);
+    }
+    if (const auto error = library.release()) {
+        warn_all(adapters, {"FreeLibrary(nvml.dll)", MemoryErrorDomain::win32, error});
     }
 }
 

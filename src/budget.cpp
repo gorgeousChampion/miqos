@@ -66,7 +66,7 @@ Resources budget_resources(const HardwareProfile& profile, const ResourcePolicy&
             break;
     }
     const auto available = std::min(profile.ram.available_bytes, profile.ram.total_bytes);
-    Resources result{apply(available, policy.ram, ram_margin), {}};
+    Resources result{apply(available, policy.ram, ram_margin), {}, profile.gpu.query_process_id};
     for (const auto& gpu : profile.gpu.adapters) {
         auto budget = apply(gpu_headroom(gpu, available), policy.gpu, gpu_margin);
         auto host_limit = result.ram.allowed_bytes;
@@ -76,23 +76,42 @@ Resources budget_resources(const HardwareProfile& profile, const ResourcePolicy&
                                policy.ram, ram_margin).allowed_bytes;
             budget.allowed_bytes = std::min(budget.allowed_bytes, host_limit);
         }
-        result.options.push_back({gpu.adapter_luid, gpu.kind, budget, host_limit});
+        Bytes non_local = 0;
+        if (gpu.kind == GpuKind::discrete && gpu.memory.shared && gpu.memory.non_local) {
+            const auto& shared = *gpu.memory.shared;
+            const auto& segment = *gpu.memory.non_local;
+            const auto shared_free = remaining(gpu.shared_system_bytes,
+                std::max(shared.committed_bytes, shared.resident_bytes));
+            non_local = std::min({shared_free, host_limit, budget.allowed_bytes,
+                                  remaining(segment.budget_bytes, segment.usage_bytes)});
+        }
+        result.options.push_back({gpu.adapter_luid, gpu.kind, budget, host_limit, non_local});
     }
     return result;
 }
 
-bool Resources::fits(Bytes host_bytes, Bytes gpu_bytes, std::optional<Bytes> luid) const {
-    if (host_bytes > ram.allowed_bytes) {
+bool Resources::fits(const MemoryRequest& request) const {
+    const auto& [host, local, shared, luid] = request;
+    if (host > ram.allowed_bytes) return false;
+    if (!luid) {
+        return local == 0 && shared == 0;
+    }
+    const auto matches = [&](const GpuOption& option) { return option.adapter_luid == *luid; };
+    const auto match = std::find_if(options.begin(), options.end(), matches);
+    if (match == options.end() || std::count_if(options.begin(), options.end(), matches) != 1 ||
+        !match->memory.headroom_bytes || host > match->host_limit_bytes ||
+        local > match->memory.allowed_bytes || shared > match->memory.allowed_bytes - local ||
+        shared > match->non_local_limit_bytes) {
         return false;
     }
-    if (!luid) {
-        return gpu_bytes == 0;
-    }
-    const auto match = std::find_if(options.begin(), options.end(),
-        [&](const GpuOption& option) { return option.adapter_luid == *luid; });
-    return match != options.end() && gpu_bytes <= match->memory.allowed_bytes &&
-           host_bytes <= match->host_limit_bytes &&
-           (match->kind != GpuKind::integrated || gpu_bytes <= match->host_limit_bytes - host_bytes);
+    const Bytes ram_backed = match->kind == GpuKind::integrated ? local : shared;
+    return ram_backed <= match->host_limit_bytes - host;
+}
+
+bool Resources::fits_in_engine(const MemoryRequest& request, std::uint32_t engine_pid,
+                               const Resources* fresh_engine) const {
+    return fresh_engine && query_process_id && engine_pid && engine_pid != query_process_id &&
+           fresh_engine->query_process_id == engine_pid && fits(request) && fresh_engine->fits(request);
 }
 
 } // namespace miqos

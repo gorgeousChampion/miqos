@@ -96,5 +96,13 @@ int main() {
     nvml::collect({&gpu, 1}, api, address);
     CHECK(shutdowns == 3 && !gpu.memory.nvml);
     CHECK(gpu.memory.warnings.back().domain == MemoryErrorDomain::validation);
+    auto failing = api;
+    failing.count = [](unsigned*) { return 4; };
+    nvml::collect({&gpu, 1}, failing, address);
+    CHECK(shutdowns == 4 && gpu.memory.warnings.back().code == 4);
+    failing.shutdown = [] { ++shutdowns; return 7; };
+    nvml::collect({&gpu, 1}, failing, address);
+    CHECK(shutdowns == 5 && gpu.memory.warnings.back().operation == "nvmlShutdown");
+    CHECK(gpu.memory.warnings.back().code == 7);
     return EXIT_SUCCESS;
 }

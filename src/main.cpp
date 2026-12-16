@@ -131,7 +131,8 @@ static void print_gpus(const GpuProfile& profile, const miqos::Resources& resour
                     : "Incomplete")
               << '\n';
 
-    std::cout << "Each adapter is a separate option. Shared allocations also consume RAM.\n";
+    std::cout << "Each adapter is a separate option. Shared allocations also consume RAM.\n"
+                 "OS budgets apply to this process. A separate engine must recheck its own.\n";
     for (std::size_t i = 0; i < profile.adapters.size(); ++i) {
         const auto& gpu = profile.adapters[i];
         std::cout << "\nGPU model: "
@@ -168,6 +169,10 @@ static void print_gpus(const GpuProfile& profile, const miqos::Resources& resour
                   << " GiB\n";
         print_memory(gpu);
         print_budget(resources.options[i].memory, limits);
+        if (gpu.kind == GpuKind::discrete) {
+            std::cout << "Non-local subset of GPU allowance (also uses RAM): "
+                      << resources.options[i].non_local_limit_bytes / miqos::mib << " MiB\n";
+        }
         if (gpu.kind == GpuKind::integrated) {
             std::cout << "Combined host + GPU limit: "
                       << resources.options[i].host_limit_bytes / miqos::mib << " MiB\n";

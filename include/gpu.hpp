@@ -67,6 +67,7 @@ struct GpuProfile {
     std::vector<GpuError> errors;
 
     bool discovery_complete = false;
+    std::uint32_t query_process_id = 0;
 };
 
 [[nodiscard]] GpuProfile detect_gpus(GpuProbe probe = GpuProbe::passive);

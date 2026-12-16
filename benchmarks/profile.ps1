@@ -29,6 +29,7 @@ function Measure-MiqosLaunch {
         $watch.Stop()
         if ($process.ExitCode -ne 0 -or $stderr -or
             $stdout -notmatch 'Discovery: Complete' -or
+            $stdout -notmatch 'Snapshot only' -or
             $stdout -match 'Memory warning:' -or
             ($Mode -eq 'nvml' -and $stdout -notmatch 'NVML physical VRAM')) {
             $details = "$stderr $stdout" -replace '[\r\n]+',' '
@@ -52,8 +53,8 @@ function Get-MiqosSummary([string]$Metric, [double[]]$Samples) {
     }
 }
 
-# Discard one warm-up for each executable.
-$null = Measure-MiqosLaunch
+# Report first observations separately. No assumption about the OS cache or power state.
+$firstLaunch = Measure-MiqosLaunch
 $launches = 1..20 | ForEach-Object { Measure-MiqosLaunch }
 $profiles = foreach ($i in 0..20) {
     $line = & $probe.FullName $Mode
@@ -61,6 +62,7 @@ $profiles = foreach ($i in 0..20) {
         throw "Invalid profiler sample $i"
     }
     if ($i -eq 0) {
+        $firstProbe = [double]$Matches[1]
         $adapters = $Matches[4]
         continue
     }
@@ -74,6 +76,7 @@ $profiles = foreach ($i in 0..20) {
 }
 
 Write-Host "$Mode, CLI size $($cli.Length) bytes, $adapters adapters, 20 samples per executable"
+Write-Host "First CLI $firstLaunch ms, first probe after CLI suite $firstProbe ms"
 Get-MiqosSummary 'CLI lifecycle (ms)' $launches
 Get-MiqosSummary 'Snapshot + budgets (ms)' $profiles.Time
 Get-MiqosSummary 'Probe peak working set (MiB)' $profiles.Peak
