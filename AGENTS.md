@@ -1,0 +1,54 @@
+# Working on Miqos
+
+Read [SPECIFICATION.md](SPECIFICATION.md) for the product contract and
+[ROADMAP.md](ROADMAP.md) for the audit, sequence and current milestone.
+
+## Before editing
+
+- Check `git status --short --branch -uall`, staged and unstaged diffs, and
+  recent history. Preserve local experiments, ignored SDK files and build trees.
+- Confirm what the build actually links. A local header, an untracked probe
+  or a historical timing report does not establish support.
+- Ask the owner before destructive operations, major architectural changes
+  or system-wide installations. Keep routine builds inside the repository.
+
+## Build on Windows
+
+Use Windows 11 x64, Visual Studio 2022 C++ Build Tools, a Windows SDK and
+CMake. Use a fresh subdirectory of the ignored `build/` directory. Old root
+caches can point to an earlier checkout. If the bundled CMake is off PATH,
+run this in PowerShell for the current session.
+
+```powershell
+$vs = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\BuildTools"
+$env:Path = "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;$env:Path"
+```
+
+```powershell
+cmake -S . -B build/dev -G "Visual Studio 17 2022" -A x64
+cmake --build build/dev --config Release
+.\build\dev\Release\miqos.exe
+```
+
+## Engineering constraints
+
+- Use C++20, standard extensions disabled and MSVC /W4. Keep collection,
+  policy and presentation separate. Return structured results with the
+  original error domain and code. Keep OS and vendor handles scoped.
+- Use integer bytes internally and explicit units at presentation boundaries.
+  Preserve incomplete GPU discovery and unknown capacity as distinct states.
+  A working CPU-only path must survive optional provider failures.
+- Keep hardware access read-only. Avoid background polling, persistent GPU
+  allocations, automatic downloads and unnecessary dependencies. Treat model
+  files, backend output and paths as untrusted input.
+
+## Finishing a milestone
+
+- Build and exercise the affected paths, including failures. Run automated
+  checks in Debug and Release when available. Measure performance in Release.
+- Keep measurement code out of the shipping CLI. Record the revision,
+  machine, workload, warm-ups, sample count, statistics and limitations under
+  `docs/benchmarks/`. Mark unmeasured targets explicitly.
+- Update the roadmap with evidence. Review the diff, stage only intended
+  paths and check `git diff --cached --check`. Commit each verified milestone
+  separately. Report remaining failures or missing hardware coverage.

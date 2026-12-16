@@ -1,0 +1,69 @@
+# Miqos development roadmap
+
+## Repository audit, 16 December 2026
+
+The starting point was `main` at `fc8f6f1`, matching the local tracking ref
+`origin/main`. The checkout contained eight tracked files and five commits.
+
+| Commit | Change |
+|---|---|
+| `8043d9c` | Initial Windows CPU and RAM profiler |
+| `3931343` | Miqos rename, C++ extensions disabled and MSVC /W4 |
+| `acc29a9` | Structured results, topology validation and first benchmark |
+| `4e39d44` | Removal of temporary profiling instrumentation |
+| `fc8f6f1` | DXGI enumeration and CLI graphics report |
+
+The original CMake project (minimum 3.20) built a single C++20 executable
+linked with DXGI. CPU and RAM failures propagate through `HardwareResult`.
+The CPU path checks x86/x64 features and OS vector state, counts logical
+processors and groups physical cores by efficiency class. ARM enum values
+exist but the implementation requires x86 intrinsics. GPU enumeration
+skips software adapters, reports IDs, LUIDs and memory capacities, and
+keeps partial results with warnings. The CLI prints a snapshot and exits.
+
+A fresh x64 Release build in `build/audit-baseline` succeeded with CMake
+3.31.6-msvc6, MSVC 19.44.35230 and Windows SDK 10.0.26100.0. The CLI
+returned zero on Windows build 26300, reporting an i9-14900HX with 24 cores
+and 32 logical processors, 15.73 GiB usable physical RAM, Intel UHD Graphics
+and an RTX 4060 Laptop GPU. CTest listed zero tests. The existing `build/`
+cache referenced the old LocalAI path. Neither pre-existing build was used
+as evidence.
+
+The [original benchmark](docs/benchmarks/001-cpu-ram-profiler.md) covers
+CPU and RAM only. The audited Release executable was 40,960 bytes. One
+warm-up and 20 fresh processes with output redirected gave a median CLI
+lifetime of 23.99 ms and a maximum of 30.19 ms on this host. These figures
+include launch, DXGI, formatting and exit.
+
+Local work at audit time included an unstaged ignore rule, an ignored NVML
+header, untracked `gpu_nvml` sources and an empty `tests/nvml_probe.cpp`.
+The probe attempts to load the system DLL and count NVIDIA devices. It was
+outside the build and supplied no per-adapter memory measurement. Preserve
+this work separately and review SDK provenance and distribution terms
+before integrating it.
+
+There was no live VRAM budget, model parser, recommendation policy, engine,
+inference benchmark, GUI, installer, CI configuration, README or project
+license. The owner needs to choose an open-source license before release.
+
+## Milestones
+
+Each row has a separate verification point. Record Release measurements and
+commit verified changes independently. See [SPECIFICATION.md](SPECIFICATION.md)
+for the selection rules, safety boundaries and resource targets.
+
+| Step | Deliverable | Exit evidence |
+|---|---|---|
+| 0. Audit | Reproduce the starting build and document the product contract | Complete above, including live CLI and test inventory |
+| 1. Profiler baseline | Share existing profiler code across CLI and test targets. Add CTest and a separate benchmark | Debug and Release checks for live profiles, absent and failing GPUs. Report full snapshot time separately from CLI lifetime |
+| 2. Resource budgets | Query adapter memory budgets and usage alongside DXGI capacities. Apply RAM/VRAM caps, reservations and concurrent load | Synthetic low-memory, shared-memory, unknown, zero, overflow and mixed-adapter cases. Compare live snapshots and profiling cost |
+| 3. GGUF inventory | Read bounded metadata from local files and identify architecture, quantization, context and weight sizes | Valid hand-built fixtures, malformed offsets, truncation, oversized counts and unsupported formats. Measure scan time and peak memory |
+| 4. Offline recommendations | Combine task and quality metadata with budgets, engine capabilities and weight, buffer and KV estimates | Deterministic CPU-only, partial/full offload, context, responsiveness and no-fit cases. Time ranking and report estimates as provisional |
+| 5. llama.cpp execution | Run a trusted local engine and compatible GGUF through a small backend interface | Test argument handling, cancellation, failure and cleanup. Measure a real CPU run, then supported GPU runs, and compare predicted and observed peaks |
+| 6. Calibration and alternatives | Run bounded trials and cache results by hardware, driver, model, workload and engine version | Repeated matched trials, invalidation tests, pressure rollback and task quality checks. Publish gains or retain the baseline |
+| 7. GUI and release | Provide a simple task-first interface, package separately from engines and models, document installation and licensing | Clean Windows 11 install and removal, end-to-end smoke tests, startup, idle CPU/RAM, unloaded VRAM and package size |
+
+Across steps 2–6, add vendor-specific probes only where they resolve an
+observed gap. Check NVIDIA, AMD and Intel independently and label untested
+devices. A machine with two visible adapters does not validate multi-GPU
+inference. Review major architecture choices with the owner before implementation.
