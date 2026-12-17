@@ -1,0 +1,121 @@
+#include "session.hpp"
+#include "planning_fixture.hpp"
+
+#include <iostream>
+#include <thread>
+
+namespace {
+using namespace miqos;
+using namespace miqos::execution;
+using namespace planning_fixture;
+#define CHECK(condition) do { if (!(condition)) throw std::runtime_error(#condition); } while (false)
+
+int simulated_worker(const wchar_t* number) {
+    auto mapping = reinterpret_cast<HANDLE>(std::stoull(number));
+    auto* c = static_cast<Channel*>(MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, sizeof(Channel)));
+    if (!c) return 9;
+    switch (c->job.tokens) {
+    case 1:
+        if (std::string_view(c->job.prompt) != R"(" & echo test | < > %PATH%)") return 10;
+        emit(*c, "start\x1b\n");
+        Sleep(30);
+        emit(*c, "end");
+        c->complete = true;
+        break;
+    case 2: ExitProcess(0xc0000005);
+    case 3:
+        while (!cancelled(*c)) Sleep(2);
+        return 2;
+    case 4: Sleep(30000); break;
+    case 5: c->written = sizeof(c->stream) + 1; break;
+    }
+    UnmapViewOfFile(c);
+    return 0;
+}
+
+void policy() {
+    const auto h = machine();
+    const auto m = model();
+    auto r = request();
+    const auto plans = recommend(h, {&m, 1}, r, default_registry());
+    CHECK(!plans.plans.empty());
+    auto p = plans.plans.front();
+    validate(p, r, 16);
+    const auto rejected = [&](Plan bad, Count tokens = 16) {
+        try { validate(bad, r, tokens); } catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    CHECK(rejected(p, 0) && rejected(p, p.key.context));
+    auto bad = p;
+    bad.key.build = "unknown";
+    CHECK(rejected(bad));
+    bad = p;
+    bad.key.cache = "Q4_0";
+    CHECK(rejected(bad));
+    bad.key.cache = "Q8_0 keys / FP16 values";
+    bad.key.technique = "quantized keys";
+    CHECK(rejected(bad));
+    r.advanced = true;
+    validate(bad, r, 16);
+    r.advanced = false;
+    bad = p;
+    bad.key.output_on_device = true;
+    CHECK(rejected(bad));
+    bad = p;
+    bad.moe = true;
+    CHECK(rejected(bad));
+    bad = p;
+    bad.key.sequences = 2;
+    CHECK(rejected(bad));
+    bad = p;
+    bad.key.cache_on_device = true;
+    CHECK(rejected(bad));
+    r.task = Task::completion;
+    CHECK(recommend(h, {&m, 1}, r, default_registry()).plans.empty());
+}
+
+void isolation(const wchar_t* file_name) {
+    auto file = own(CreateFileW(file_name, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
+    CHECK(digest(file.get()) == digest(file.get()));
+    Job j{};
+    j.file = file.get();
+    j.ram.allowed_bytes = j.policy.ram.cap_bytes = 256 * mib;
+    strcpy_s(j.prompt, R"(" & echo test | < > %PATH%)");
+    j.tokens = 1;
+    std::ostringstream text;
+    auto* original = std::cout.rdbuf(text.rdbuf());
+    const auto code = supervise(j, {});
+    std::cout.rdbuf(original);
+    CHECK(!code && text.str().starts_with("start\nend"));
+    j.tokens = 2;
+    CHECK(supervise(j, {}) != 0);
+    for (auto mode : {3u, 4u}) {
+        std::stop_source source;
+        std::jthread cancel([&] { Sleep(80); source.request_stop(); });
+        j.tokens = mode;
+        auto start = GetTickCount64();
+        CHECK(supervise(j, source.get_token()) != 0);
+        CHECK(GetTickCount64() - start < 8000);
+    }
+    j.tokens = 5;
+    bool rejected = false;
+    try { supervise(j, {}); } catch (const std::runtime_error&) { rejected = true; }
+    CHECK(rejected);
+    j.tokens = 0;
+    CHECK(supervise(j, {}) != 0); // zero exit without completion is a failure
+    j.tokens = 1;
+    CHECK(supervise(j, {}) == 0); // launch again after crash and forced termination
+}
+} // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    try {
+        if (argc == 3 && std::wstring_view(argv[1]) == L"--worker") return simulated_worker(argv[2]);
+        policy();
+        isolation(argv[0]);
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

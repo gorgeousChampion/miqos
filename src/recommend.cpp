@@ -185,7 +185,11 @@ struct Search {
         for (const auto& technique : engine.techniques) {
             if (!usable(technique.status) || technique.cache.empty() || technique.name.empty() ||
                 (technique.advanced && !request.advanced)) continue;
-            if (technique.advanced && proof && std::find(proof->techniques.begin(), proof->techniques.end(),
+            if (!technique.architecture.empty() && technique.architecture != info.architecture) continue;
+            // Key-only compression keeps FP16 values. Quantized values
+            // require adapter-specific Flash Attention evidence.
+            if (technique.advanced && !technique.fp16_values && proof &&
+                std::find(proof->techniques.begin(), proof->techniques.end(),
                     Feature{engine.revision, technique.name, technique.cache, info.architecture}) == proof->techniques.end()) {
                 unavailable = true;
                 continue;
@@ -344,7 +348,7 @@ Report recommend(const HardwareProfile& hardware, std::span<const Model> models,
     }
     for (const auto& model : models) {
         try {
-            const auto layout = detail::analyze(model.info, request);
+            const auto layout = detail::analyze(model, request);
             for (const auto& engine : registry.backends) {
                 if (engine.target == Target::external) continue;
                 if (engine.requires_avx2_fma && (!cpu.features.avx2 || !cpu.features.fma)) {

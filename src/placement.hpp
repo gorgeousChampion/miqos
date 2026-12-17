@@ -16,7 +16,7 @@ struct Layout {
     std::string suitability;
 };
 
-[[nodiscard]] Layout analyze(const gguf::Inspection&, const Request&);
+[[nodiscard]] Layout analyze(const Model&, const Request&);
 [[nodiscard]] Footprint estimate(const gguf::Inspection&, const Layout&, const Backend&,
                                  const Technique&, const Key&, const GpuInfo*);
 

@@ -65,7 +65,8 @@ Count precision(std::string_view type) {
 }
 } // namespace
 
-Layout analyze(const gguf::Inspection& m, const Request& request) {
+Layout analyze(const Model& model, const Request& request) {
+    const auto& m = model.info;
     Layout l;
     if (m.split && m.split->count > 1) throw Missing{"A single shard cannot establish whole-model costs."};
     if (m.architecture != "llama" && m.architecture != "qwen2" &&
@@ -74,9 +75,13 @@ Layout analyze(const gguf::Inspection& m, const Request& request) {
     if (m.artifact_type && *m.artifact_type != "model") {
         throw Missing{"This artifact is not a standalone model.", Support::unsupported};
     }
-    if (m.license != "apache-2.0" && m.license != "mit" && m.license != "Apache-2.0" && m.license != "MIT")
-        throw Missing{"The declared license is missing or needs review."};
-    l.suitability = task_evidence(m, request.task);
+    if (request.task == Task::completion && model.revision == stories_digest && !model.download_bytes) {
+        l.suitability = "Explicit local Stories test fixture matched by SHA-256. No license label in the file.";
+    } else {
+        if (m.license != "apache-2.0" && m.license != "mit" && m.license != "Apache-2.0" && m.license != "MIT")
+            throw Missing{"The declared license is missing or needs review."};
+        l.suitability = task_evidence(m, request.task);
+    }
     if (m.tokenizer.empty() || !m.vocabulary || !*m.vocabulary)
         throw Missing{"Missing tokenizer or vocabulary metadata."};
     if (!m.file_type || gguf::file_type_name(*m.file_type).empty() || m.tensors.empty() ||

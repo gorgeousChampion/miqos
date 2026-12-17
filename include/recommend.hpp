@@ -10,7 +10,9 @@ namespace miqos::planning {
 
 using Bytes = std::uint64_t;
 using Count = std::uint32_t;
-enum class Task { chat, math, code, summary };
+enum class Task { chat, math, code, summary, completion };
+inline constexpr std::string_view stories_digest =
+    "6151b1929d7f5aa3385d9ddef3393e55587c0a55de661562322bc51dfda93a04";
 enum class Priority { balanced, quality, speed };
 enum class Support { unknown, unsupported, experimental, validated };
 enum class Target { cpu, vulkan, external };
@@ -54,6 +56,7 @@ struct Technique {
     bool advanced = false;
     Support status = Support::unknown;
     bool fp16_values = false; // use block layout for keys only
+    std::string_view architecture{}; // optional static restriction for a technique
 };
 
 struct Backend {

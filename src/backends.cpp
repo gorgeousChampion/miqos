@@ -6,8 +6,8 @@ Registry default_registry() {
     Backend cpu;
     cpu.id = "llama.cpp CPU";
     cpu.revision = "b13361";
-    cpu.dependency = "Windows x64 AVX2/FMA package";
-    cpu.dependency_download = 26'100'000; // rounded release page sizes
+    cpu.dependency = "Windows x64 package with AVX2/FMA CPU backend";
+    cpu.dependency_download = 30'597'316; // b13361 Vulkan archive contains both backends
     cpu.status = Support::experimental;
     cpu.architectures = {"llama", "qwen2", "qwen3", "qwen3moe"};
     cpu.tokenizers = {"llama", "gpt2"};
@@ -22,7 +22,6 @@ Registry default_registry() {
     vk.id = "llama.cpp Vulkan";
     vk.target = Target::vulkan;
     vk.dependency = "Windows x64 package and a compatible Vulkan driver";
-    vk.dependency_download = 29'200'000;
     vk.host_overhead = 384 * mib;
     vk.device_overhead = 384 * mib;
     vk.shared_staging = 64 * mib;
@@ -30,6 +29,8 @@ Registry default_registry() {
     vk.host_experts = true;
     vk.techniques.push_back({"Flash Attention","Q8_0",32,34,true,Support::experimental});
     vk.techniques.push_back({"Flash Attention","Q4_0",32,18,true,Support::experimental});
+    vk.techniques.push_back({"quantized keys","Q8_0 keys / FP16 values",32,34,true,
+                             Support::experimental,true,"qwen2"});
     cpu.techniques.push_back({"quantized keys","Q8_0 keys / FP16 values",32,34,true,Support::experimental,true});
 
     // This external engine uses pack-specific placement. Only a scoped

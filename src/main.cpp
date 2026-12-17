@@ -1,6 +1,7 @@
 #include "budget.hpp"
 #include "inspect_cli.hpp"
 #include "recommend.hpp"
+#include "execution.hpp"
 #include <algorithm>
 #include <limits>
 #include <string_view>
@@ -292,6 +293,8 @@ static void print_hardware(const HardwareProfile& profile) {
 
 static void usage() {
     std::cout << "miqos inspect <file.gguf>\n"
+                 "miqos run --engine-dir DIR --prompt TEXT [--tokens N] [planning options] <file.gguf>\n"
+                 "      Raw completion, one conversation. Task completion is for the verified Stories fixture.\n"
                  "miqos recommend [options] <file.gguf> [more files...]\n"
                  "      --task chat|math|code|summary --priority balanced|quality|speed\n"
                  "      --context N [--prefer-context N] [--sequences N] [--reserve-cores N]\n"
@@ -309,6 +312,8 @@ static void usage() {
 namespace planning = miqos::planning;
 struct Command {
     bool recommend = false, details = false;
+    bool run = false;
+    miqos::execution::Options execution;
     GpuProbe probe = GpuProbe::passive;
     planning::Request request;
     std::vector<const wchar_t*> files;
@@ -337,8 +342,11 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
         }
         if (++i == argc) return false;
         const std::wstring_view value = argv[i];
+        if (command.run && option == L"--engine-dir") { command.execution.engine = value; continue; }
+        if (command.run && option == L"--prompt") { command.execution.prompt = value; continue; }
         if (command.recommend && option == L"--task") {
             if (value == L"math") request.task = planning::Task::math;
+            else if (command.run && value == L"completion") request.task = planning::Task::completion;
             else if (value == L"chat") request.task = planning::Task::chat;
             else if (value == L"code") request.task = planning::Task::code;
             else if (value == L"summary") request.task = planning::Task::summary;
@@ -370,6 +378,7 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
         }
         if (command.recommend && amount <= std::numeric_limits<planning::Count>::max()) {
             const auto count = static_cast<planning::Count>(amount);
+            if (command.run && option == L"--tokens") { command.execution.tokens = count; continue; }
             if (option == L"--context") { request.context = count; continue; }
             if (option == L"--prefer-context") { request.preferred_context = count; continue; }
             if (option == L"--sequences") { request.sequences = count; continue; }
@@ -383,6 +392,8 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
         else if (option == L"--reserve-gpu-mib") policy.gpu.reserve_bytes = amount;
         else return false;
     }
+    if (command.run) return command.files.size() == 1 && !command.execution.engine.empty() &&
+        !command.execution.prompt.empty() && command.execution.tokens > 0 && command.execution.tokens <= 2048;
     return !command.recommend || (!command.files.empty() && command.files.size() <= 32);
 }
 
@@ -447,13 +458,15 @@ static int show_recommendations(const Command& command, const HardwareProfile& h
 
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 3 && std::wstring_view(argv[1]) == L"--worker") return miqos::execution::worker(argv[2]);
         if (argc > 1 && std::wstring_view(argv[1]) == L"inspect") {
             if (argc == 3) return inspect_file(argv[2]);
             usage();
             return EXIT_FAILURE;
         }
         Command command;
-        command.recommend = argc > 1 && std::wstring_view(argv[1]) == L"recommend";
+        command.run = argc > 1 && std::wstring_view(argv[1]) == L"run";
+        command.recommend = command.run || (argc > 1 && std::wstring_view(argv[1]) == L"recommend");
         if (!command.recommend) std::cout << "miqos - Hardware Profiler\n\n";
         auto& policy = command.request.limits;
         auto& probe = command.probe;
@@ -491,6 +504,12 @@ int wmain(int argc, wchar_t** argv) {
         const auto& profile =
             std::get<HardwareProfile>(result);
 
+        if (command.run) {
+            command.execution.model = command.files.front();
+            command.execution.telemetry = command.probe == GpuProbe::include_nvml;
+            command.execution.details = command.details;
+            return miqos::execution::run(profile, command.request, command.execution);
+        }
         if (command.recommend) return show_recommendations(command, profile);
         const auto resources = miqos::budget_resources(profile, policy);
         print_hardware(profile);

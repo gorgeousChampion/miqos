@@ -44,7 +44,7 @@ std::string explain(const Plan& p, const Request& request, bool technical) {
     if (k.context < request.preferred_context) out << "The plan meets your required context but falls short of the preferred length.\n";
     out << "Cache " << k.cache << " in " << (!k.cache_on_device ? "RAM" :
         k.gpu_layers == k.layers ? "GPU memory" : "RAM and GPU memory by block") << ". ";
-    if (p.advanced) out << k.technique << " needs backend verification. A smaller cache can reduce quality.";
+    if (p.advanced) out << "The engine must support " << k.technique << ". A smaller cache can reduce quality.";
     else out << "This avoids additional cache quantization.";
     out << '\n';
     const auto shared = p.integrated ? use.local_bytes : use.non_local_bytes;

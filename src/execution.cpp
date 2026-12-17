@@ -1,0 +1,346 @@
+#include "session.hpp"
+
+#include <bcrypt.h>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <iostream>
+#include <iomanip>
+
+namespace miqos::execution {
+namespace {
+using namespace std::chrono;
+namespace fs = std::filesystem;
+
+void check(bool success, const char* message) {
+    if (!success) throw std::runtime_error(message);
+}
+
+struct View {
+    Channel* data;
+    explicit View(HANDLE h) : data(static_cast<Channel*>(MapViewOfFile(h, FILE_MAP_WRITE, 0, 0, sizeof(Channel)))) {
+        check(data, "Cannot map private worker channel.");
+    }
+    ~View() { UnmapViewOfFile(data); }
+};
+
+struct Attributes {
+    alignas(void*) std::byte storage[512]{};
+    LPPROC_THREAD_ATTRIBUTE_LIST list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage);
+    Attributes() {
+        SIZE_T size = sizeof(storage);
+        check(InitializeProcThreadAttributeList(list, 1, 0, &size), "Cannot restrict inherited handles.");
+    }
+    ~Attributes() { DeleteProcThreadAttributeList(list); }
+};
+
+volatile LONG interrupted{};
+BOOL WINAPI stop_console(DWORD code) {
+    if (code != CTRL_C_EVENT && code != CTRL_BREAK_EVENT) return FALSE;
+    InterlockedExchange(&interrupted, 1);
+    return TRUE;
+}
+struct Console {
+    Console() {
+        InterlockedExchange(&interrupted, 0);
+        check(SetConsoleCtrlHandler(stop_console, TRUE), "Cannot register cancellation.");
+    }
+    ~Console() { SetConsoleCtrlHandler(stop_console, FALSE); }
+};
+
+std::wstring environment() {
+    // Never inherit plugin, DLL search, OpenMP or driver overrides.
+    std::wstring block;
+    for (auto key : {L"LOCALAPPDATA", L"SystemRoot", L"TEMP", L"TMP", L"USERPROFILE"}) {
+        wchar_t value[4096]{};
+        DWORD n = GetEnvironmentVariableW(key, value, 4096);
+        if (n && n < 4096) {
+            block += key;
+            block += L"=";
+            block += value;
+            block.push_back(0);
+        }
+    }
+    block.push_back(0);
+    return block;
+}
+
+void report(const Metrics& s, const Job& j) {
+    std::cout << "\nllama.cpp b13361  " << (j.need.luid ? "Vulkan" : "CPU")
+        << "  context=" << j.context << " allocated_ctx=" << s.context_allocated
+        << " threads=" << j.threads << " offload=" << j.offload
+        << " cache=" << (j.q8_keys ? "Q8_0/F16" : "F16/F16") << " gpu_cache=" << j.gpu_cache
+        << "\n" << std::fixed << std::setprecision(3)
+        << "load_ms=" << s.load_ms << " context_ms=" << s.context_ms << " first_ms=" << s.first_ms
+        << " prompt_ms=" << s.prompt_ms << " generation_ms=" << s.generation_ms
+        << "\ninput=" << s.input << " output=" << s.output;
+    if (s.prompt_ms > 0) std::cout << " prompt_tok_s=" << s.input * 1000.0 / s.prompt_ms;
+    if (s.output > 1 && s.generation_ms > 0)
+        std::cout << " generation_tok_s=" << (s.output - 1) * 1000.0 / s.generation_ms;
+    if (s.window && s.early_ms > 0 && s.late_ms > 0)
+        std::cout << " window=" << s.window << " early_tok_s=" << s.window * 1000.0 / s.early_ms
+                  << " late_tok_s=" << s.window * 1000.0 / s.late_ms;
+    std::cout << " ac_start=" << s.ac_start << " ac_end=" << s.ac_end;
+    std::cout << "\npredicted_host=" << j.need.host_bytes << " predicted_local=" << j.need.local_bytes
+        << " predicted_shared=" << j.need.non_local_bytes
+        << "\npeak_ws=" << s.peak_ws << " peak_commit=" << s.peak_commit
+        << " peak_local=" << s.peak_local << " peak_shared=" << s.peak_shared
+        << "\nsteady_samples=" << s.samples << " steady_ws=" << s.steady_ws
+        << " steady_local=" << s.steady_local << " steady_shared=" << s.steady_shared
+        << "\nunloaded_local=" << s.unloaded_local << " unloaded_shared=" << s.unloaded_shared << '\n';
+    if (s.gpu_samples) {
+        std::cout << "gpu_samples=" << s.gpu_samples;
+        if (s.first_temp) std::cout << " start_deciC=" << s.first_temp;
+        if (s.last_temp) std::cout << " end_deciC=" << s.last_temp;
+        if (s.peak_temp) std::cout << " max_deciC=" << s.peak_temp;
+        if (s.peak_power) std::cout << " max_mW=" << s.peak_power;
+        if (s.limit_mw) std::cout << " limit_mW=" << s.limit_mw << " limit_min_mW=" << s.min_limit_mw
+                                  << " limit_max_mW=" << s.max_limit_mw;
+        if (s.max_clock) std::cout << " min_MHz=" << s.min_clock << " max_MHz=" << s.max_clock;
+        std::cout << '\n';
+    }
+}
+} // namespace
+
+std::string digest(HANDLE file) {
+    struct Hash {
+        BCRYPT_HASH_HANDLE h{};
+        ~Hash() { if (h) BCryptDestroyHash(h); }
+    } hash;
+    check(BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &hash.h, nullptr, 0, nullptr, 0, 0) == 0,
+          "SHA-256 initialization failed.");
+    std::array<UCHAR, 65536> buffer;
+    for (;;) {
+        DWORD n{};
+        check(ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &n, nullptr), "SHA-256 read failed.");
+        if (!n) break;
+        check(BCryptHashData(hash.h, buffer.data(), n, 0) == 0, "SHA-256 update failed.");
+    }
+    UCHAR bytes[32]{};
+    check(BCryptFinishHash(hash.h, bytes, 32, 0) == 0 && SetFilePointerEx(file, {}, nullptr, FILE_BEGIN),
+          "SHA-256 verification failed.");
+    std::string hex;
+    for (auto b : bytes) {
+        constexpr char alphabet[] = "0123456789abcdef";
+        hex += alphabet[b >> 4];
+        hex += alphabet[b & 15];
+    }
+    return hex;
+}
+
+void emit(Channel& c, std::string_view piece) {
+    auto pos = c.written;
+    if (pos < 0 || static_cast<size_t>(pos) > sizeof(c.stream) ||
+        piece.size() > sizeof(c.stream) - pos) throw std::runtime_error("Stream size limit exceeded.");
+    for (unsigned char b : piece) {
+        if ((b >= 32 && b != 127) || b == '\n' || b == '\t') c.stream[pos++] = static_cast<char>(b);
+    }
+    InterlockedExchange(&c.written, pos);
+}
+
+int supervise(const Job& j, std::stop_token stop) {
+    Console console;
+    SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    auto mapping = own(CreateFileMappingW(INVALID_HANDLE_VALUE, &inherit, PAGE_READWRITE, 0, sizeof(Channel), nullptr));
+    View view(mapping.get());
+    Channel& c = *new (view.data) Channel{};
+    c.job = j;
+    HANDLE copy{};
+    check(DuplicateHandle(GetCurrentProcess(), j.file, GetCurrentProcess(), &copy, GENERIC_READ, TRUE, 0),
+          "Cannot pass model handle.");
+    auto file = own(copy);
+    c.job.file = copy;
+    HANDLE handles[]{mapping.get(), copy};
+    Attributes attrs;
+    check(UpdateProcThreadAttribute(attrs.list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles,
+        sizeof(handles), nullptr, nullptr), "Cannot isolate worker handles.");
+    auto job = own(CreateJobObjectW(nullptr, nullptr));
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+        JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    // Job limits constrain private commit, which can include WDDM backing
+    // store. Apply the user's cap here and the tighter resident allowance
+    // to the working set plus non-local graphics inside the worker.
+    limits.ProcessMemoryLimit = j.policy.ram.cap_bytes;
+    check(SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)),
+          "Cannot restrict the engine job.");
+    wchar_t exe[32768]{}, system[512]{};
+    auto n = GetModuleFileNameW(nullptr, exe, 32768);
+    auto len = GetSystemDirectoryW(system, 512);
+    check(n && n < 32768 && len && len < 512, "Cannot resolve the trusted executable.");
+    auto args = L"miqos --worker " + std::to_wstring(reinterpret_cast<uintptr_t>(mapping.get()));
+    auto env = environment();
+    STARTUPINFOEXW start{};
+    start.StartupInfo.cb = sizeof(start);
+    start.lpAttributeList = attrs.list;
+    PROCESS_INFORMATION pi{};
+    const DWORD priority = j.policy.responsiveness == Responsiveness::responsive ?
+        BELOW_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS;
+    check(CreateProcessW(exe, args.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED | CREATE_NO_WINDOW |
+        EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | priority, env.data(), system,
+        &start.StartupInfo, &pi), "Worker creation failed.");
+    auto process = own(pi.hProcess);
+    auto thread = own(pi.hThread);
+    if (!AssignProcessToJobObject(job.get(), process.get()) || ResumeThread(thread.get()) == DWORD(-1)) {
+        TerminateProcess(process.get(), 1);
+        WaitForSingleObject(process.get(), 5000);
+        throw std::runtime_error("Cannot start the isolated engine job.");
+    }
+    auto deadline = steady_clock::now() + minutes(5);
+    LONG offset = 0;
+    bool stopping = false;
+    for (;;) {
+        const auto status = WaitForSingleObject(process.get(), 15);
+        check(status == WAIT_OBJECT_0 || status == WAIT_TIMEOUT, "Worker wait failed.");
+        const auto end = InterlockedCompareExchange(&c.written, 0, 0);
+        check(end >= offset && static_cast<size_t>(end) <= sizeof(c.stream), "Invalid worker output.");
+        if (end > offset) {
+            std::cout.write(c.stream + offset, end - offset).flush();
+            offset = end;
+        }
+        if (status == WAIT_OBJECT_0) break;
+        if (!stopping && (stop.stop_requested() || !std::cout || InterlockedCompareExchange(&interrupted, 0, 0)
+            || cancelled(c) || steady_clock::now() >= deadline)) {
+            stopping = true;
+            InterlockedExchange(&c.cancel, 1);
+            deadline = steady_clock::now() + seconds(3);
+        } else if (stopping && steady_clock::now() >= deadline) {
+            TerminateJobObject(job.get(), 2);
+            check(WaitForSingleObject(process.get(), 5000) == WAIT_OBJECT_0, "Worker shutdown timed out.");
+            break;
+        }
+    }
+    DWORD code{};
+    check(GetExitCodeProcess(process.get(), &code), "Cannot check worker exit.");
+    if (code || !c.complete || stopping || cancelled(c)) {
+        std::cerr << "\nEngine stopped (exit " << code << "). ";
+        if (c.error[0]) std::cerr << std::string_view(c.error, strnlen_s(c.error, sizeof(c.error)));
+        else if (stopping || cancelled(c)) std::cerr << "Cancelled, timed out or resource pressure.";
+        else std::cerr << "Initialization failed, memory exhausted or worker crashed.";
+        if (c.backend_error[0]) std::cerr << "\nBackend diagnostic: "
+            << std::string_view(c.backend_error, strnlen_s(c.backend_error, sizeof(c.backend_error)));
+        std::cerr << "\nObserved peaks (bytes) WS=" << c.stats.peak_ws << " private=" << c.stats.peak_commit
+                  << " local=" << c.stats.peak_local << " shared=" << c.stats.peak_shared << '\n';
+        return 1;
+    }
+    if (j.tokens) report(c.stats, j);
+    return std::cout.flush() ? 0 : 1;
+}
+
+int serve(std::wstring_view value, void (*adapter)(Channel&)) {
+    std::size_t parsed{};
+    const auto address = std::stoull(std::wstring(value), &parsed);
+    check(parsed == value.size() && address, "Invalid worker channel.");
+    View view(reinterpret_cast<HANDLE>(address));
+    auto& c = *view.data;
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    try {
+        check(SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32), "Cannot restrict DLL search.");
+        check(adapter != nullptr, "Offline build. Fetch and configure the pinned SDK first.");
+        adapter(c);
+        c.complete = true;
+        return 0;
+    } catch (const std::exception& e) {
+        strncpy_s(c.error, e.what(), _TRUNCATE);
+        return 1;
+    }
+}
+
+int worker(std::wstring_view value) {
+#ifdef MIQOS_HAS_LLAMA
+    return serve(value, run_llama);
+#else
+    return serve(value, nullptr);
+#endif
+}
+
+void validate(const Plan& p, const planning::Request& r, Count tokens) {
+    const auto& k = p.key;
+    const bool gpu = k.luid.has_value();
+    check(k.build == "b13361" && k.backend == (gpu ? "llama.cpp Vulkan" : "llama.cpp CPU")
+        && p.target == (gpu ? Target::vulkan : Target::cpu) && p.status != Support::unknown &&
+        p.status != Support::unsupported && !p.moe && !p.integrated && k.sequences == 1 &&
+        r.sequences == 1 && !k.cpu_expert_layers, "No execution adapter for this plan.");
+    check(k.context >= r.context && k.context <= 1048576 && tokens && tokens < k.context &&
+        tokens <= 2048 && k.threads && k.layers && k.layers <= 256 && k.gpu_layers <= k.layers &&
+        gpu == (k.gpu_layers > 0) && (!r.require_gpu || gpu) &&
+        (!k.output_on_device || k.gpu_layers == k.layers) && (gpu || !k.cache_on_device),
+        "Invalid context, token count or placement.");
+    check((k.cache == "FP16" && k.technique == "standard") ||
+        (r.advanced && (!gpu || k.cache_on_device) && k.cache == "Q8_0 keys / FP16 values" &&
+         k.technique == "quantized keys"),
+        "Unverified cache method.");
+}
+
+int run(const HardwareProfile& hw, const planning::Request& r, const Options& o, std::stop_token stop) {
+#ifndef MIQOS_HAS_LLAMA
+    (void)hw; (void)r; (void)o; (void)stop;
+    throw std::runtime_error("Offline build. Run scripts/fetch-llama.ps1 and reconfigure.");
+#else
+    check(!o.prompt.empty() && o.prompt.size() <= 8192 && !o.model.empty() && !o.engine.empty(),
+          "Provide an engine directory, one model and a prompt.");
+    auto file = own(CreateFileW(o.model.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    check(GetFileType(file.get()) == FILE_TYPE_DISK, "Expected a local model file.");
+    wchar_t path[32768]{};
+    const auto n = GetFinalPathNameByHandleW(file.get(), path, 32768, FILE_NAME_NORMALIZED);
+    check(n >= 7 && n < 32768 && path[5] == L':' && GetDriveTypeW(std::wstring(path, 7).c_str()) == DRIVE_FIXED,
+          "Execution requires a local fixed drive.");
+    auto result = gguf::inspect(path);
+    if (auto* error = std::get_if<gguf::Error>(&result)) throw std::runtime_error(error->message);
+    Model model{"Local model", std::get<gguf::Inspection>(std::move(result)), {}, 0};
+    if (r.task == Task::completion && model.info.file_bytes == 19077344) model.revision = digest(file.get());
+    auto registry = default_registry();
+    // No untested GPU cache fallback or expert-placement translation.
+    for (auto& engine : registry.backends) {
+        if (engine.target != Target::vulkan) continue;
+        std::erase_if(engine.techniques, [](const auto& t) { return t.advanced && !t.fp16_values; });
+        engine.host_experts = false;
+    }
+    std::vector<Acceleration> proof;
+    if (r.limits.gpu.cap_bytes && r.limits.ram.cap_bytes) {
+        proof = probe_vulkan(hw.gpu);
+        std::erase_if(proof, [&](const auto& a) {
+            return std::none_of(hw.gpu.adapters.begin(), hw.gpu.adapters.end(), [&](const auto& gpu) {
+                return gpu.adapter_luid == a.luid && gpu.kind == GpuKind::discrete && !gpu.pci_address.empty();
+            });
+        });
+    }
+    const auto choices = recommend(hw, {&model, 1}, r, registry, proof);
+    if (choices.plans.empty()) {
+        for (const auto& reason : choices.rejected) std::cerr << reason.subject << ". " << reason.reason << '\n';
+        return 1;
+    }
+    const auto& p = choices.plans.front();
+    validate(p, r, o.tokens);
+    const auto& k = p.key;
+    auto budgets = budget_resources(hw, r.limits);
+    check(budgets.fits(p.allocation), "Parent resource check failed.");
+    Job j{};
+    j.file = file.get();
+    j.policy = r.limits;
+    j.ram = budgets.ram;
+    j.parent = budgets.query_process_id;
+    j.need = p.allocation;
+    for (const auto& gpu : budgets.options) if (gpu.adapter_luid == k.luid) j.gpu = gpu;
+    j.tokens = o.tokens;
+    j.context = k.context;
+    j.threads = k.threads;
+    j.layers = k.layers;
+    j.offload = k.gpu_layers + static_cast<Count>(k.output_on_device);
+    j.gpu_cache = k.cache_on_device;
+    j.telemetry = o.telemetry;
+    j.q8_keys = k.cache != "FP16";
+    const auto dir = fs::canonical(o.engine);
+    check(dir.native().size() < std::size(j.directory) && GetDriveTypeW(dir.root_path().c_str()) == DRIVE_FIXED,
+          "Expected a local engine directory.");
+    std::copy(dir.native().begin(), dir.native().end(), std::begin(j.directory));
+    check(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, o.prompt.c_str(), -1, j.prompt,
+          sizeof(j.prompt), nullptr, nullptr) > 0, "Invalid or oversized prompt.");
+    std::cout << explain(p, r, o.details)
+              << "Verifying engine and resources before loading...\n" << std::flush;
+    return supervise(j, stop);
+#endif
+}
+} // namespace miqos::execution
