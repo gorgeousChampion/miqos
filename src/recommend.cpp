@@ -121,6 +121,16 @@ struct Search {
             reason = "Your request requires a validated configuration.";
             return false;
         }
+        if (request.commit_limit) {
+            auto remaining = *request.commit_limit;
+            for (auto bytes : {use.host_bytes, use.local_bytes, use.non_local_bytes}) {
+                if (bytes > remaining) {
+                    reason = "Insufficient private commit allowance including graphics backing.";
+                    return false;
+                }
+                remaining -= bytes;
+            }
+        }
         if (!resources.fits(use)) {
             reason = "The model, cache and runtime exceed the RAM allowance. Try a smaller model or free RAM.";
             if (gpu) {
@@ -196,14 +206,22 @@ struct Search {
         const auto goal = static_cast<Count>(std::min<Bytes>(request.preferred_context, *info.attention.context));
         for (auto n = goal; n > request.context; n /= 2) contexts.push_back(n);
         for (const auto& technique : engine.techniques) {
-            if (!usable(technique.status) || technique.cache.empty() || technique.name.empty() ||
-                (technique.advanced && !request.advanced)) continue;
+            const auto* format = profile(technique.pair);
+            if (!format || !usable(technique.status) || !request.permits(technique.pair)) continue;
+            const bool advanced = technique.pair != Cache::f16;
+            const std::string method(format->method), label(format->label);
             if (!technique.architecture.empty() && technique.architecture != info.architecture) continue;
-            // Key-only compression keeps FP16 values. Quantized values
-            // require adapter-specific Flash Attention evidence.
-            if (technique.advanced && !technique.fp16_values && proof &&
+            // Restrict CUDA evidence to the b13361 Qwen2 geometry in 017.
+            if (advanced && engine.target == Target::cuda &&
+                (engine.revision != "b13361" || !gpu || gpu->device_id != 0x28e0 ||
+                 l.layers != 28 || l.heads != 28 || l.kv_heads != 4 || l.key_width != 128 ||
+                 l.value_width != 128 || l.moe || request.sequences != 1 || request.context > 4096)) {
+                unavailable = true;
+                continue;
+            }
+            if (advanced && proof && (format->flash || engine.target == Target::cuda) &&
                 std::find(proof->techniques.begin(), proof->techniques.end(),
-                    Feature{engine.revision, technique.name, technique.cache, info.architecture}) == proof->techniques.end()) {
+                    Feature{engine.revision, method, label, info.architecture}) == proof->techniques.end()) {
                 unavailable = true;
                 continue;
             }
@@ -221,11 +239,12 @@ struct Search {
             base.parameters = info.stored_elements;
             base.weight_bits = l.bits;
             base.moe = l.moe;
-            base.advanced = technique.advanced;
-            base.cache_bytes_per_element = share(technique.block_bytes, technique.block_elements);
+            base.advanced = advanced;
+            base.cache_bytes_per_element = (share(format->key.bytes, format->key.elements) +
+                                             share(format->value.bytes, format->value.elements)) / 2;
             base.evidence = l.suitability + (proof ? " " + proof->evidence + "." : "");
             base.key = {model.revision, engine.id, engine.revision, request.machine_revision,
-                        request.workload_revision, technique.name, technique.cache, request.task,
+                        request.workload_revision, method, label, request.task,
                         request.context, request.sequences, threads, l.layers, 0, 0, std::nullopt, false};
             if (gpu) base.key.luid = gpu->adapter_luid;
             // b13361 takes the suffix of [blocks..., output]. Require at
@@ -233,13 +252,15 @@ struct Search {
             const auto last = gpu ? l.layers : 0u;
             const auto first = gpu && engine.partial ? 1u : last;
             for (Count stage = first; stage <= last; ++stage) {
+                if (advanced && engine.target == Target::cuda && stage != l.layers) continue;
                 const auto offload = stage;
                 const auto host_blocks = l.layers - offload;
                 const auto variants = l.moe && engine.host_experts ? offload : 0u;
                 for (Count extra = 0; extra <= variants; ++extra) {
                     for (Count ctx : contexts) {
+                        if (advanced && engine.target == Target::cuda && ctx > 4096) continue;
                         for (int cache = 0; cache <= (gpu ? 1 : 0); ++cache) {
-                            if (gpu && technique.advanced && !cache) continue;
+                            if (gpu && advanced && !cache) continue;
                             Plan candidate = base;
                             auto& key = candidate.key;
                             key.context = ctx;
@@ -273,7 +294,7 @@ struct Search {
     }
 
     void external(const Backend& engine) {
-        if (engine.status == Support::unsupported)
+        if (request.fixed_cache || engine.status == Support::unsupported)
             return reject(engine.id, "This backend is disabled.", Support::unsupported);
         bool found = false;
         for (const auto& e : registry.external) {

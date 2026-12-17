@@ -46,7 +46,7 @@ std::string explain(const Plan& p, const Request& request, bool technical, bool 
     if (k.context < request.preferred_context) out << "The plan meets your required context but falls short of the preferred length.\n";
     out << "Cache " << k.cache << " in " << (!k.cache_on_device ? "RAM" :
         k.gpu_layers == k.layers ? "GPU memory" : "RAM and GPU memory by block") << ". ";
-    if (p.advanced) out << "The engine must support " << k.technique << ". A smaller cache can reduce quality.";
+    if (p.advanced) out << "Experimental " << k.technique << ". Quality and retrieval are unvalidated.";
     else out << "This avoids additional cache quantization.";
     out << '\n';
     const auto shared = p.integrated ? use.local_bytes : use.non_local_bytes;
@@ -79,6 +79,8 @@ std::string explain(const Plan& p, const Request& request, bool technical, bool 
             << "  Estimated bytes (host / device)\n"
             << "  weights " << c.host_weights << " / " << c.device_weights
             << ", KV " << c.host_cache << " / " << c.device_cache << '\n'
+            << "  KV rotation in buffers " << c.host_rotation << " / " << c.device_rotation
+            << ", host tables " << c.rotation_tables << '\n'
             << "  buffers " << c.host_buffers << " / " << c.device_buffers
             << ", engine " << c.host_engine << " / " << c.device_engine
             << ", non-local " << c.non_local << '\n';

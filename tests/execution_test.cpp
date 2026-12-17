@@ -62,6 +62,15 @@ void policy() {
     CHECK(rejected(bad));
     r.advanced = true;
     validate(bad, r, 16);
+    r.priority = Priority::quality;
+    CHECK(rejected(bad));
+    r.priority = Priority::speed;
+    r.fixed_cache = Cache::q4;
+    CHECK(rejected(bad) && rejected(p));
+    bad.key.cache = "Q4_0";
+    bad.key.technique = "Flash Attention";
+    CHECK(rejected(bad));
+    r.fixed_cache.reset();
     r.advanced = false;
     bad = p;
     bad.key.output_on_device = true;

@@ -56,7 +56,7 @@ inline unsigned number(const char* name, unsigned fallback) {
 inline void configure(Options& o, bool cuda) {
     o.batch = number("MIQOS_BATCH", 128);
     o.micro = number("MIQOS_MICRO", 128);
-    o.flash = number("MIQOS_FLASH", 0) == 1;
+    o.flash = o.flash || number("MIQOS_FLASH", 0) == 1;
     if (!o.micro || o.micro > o.batch || o.batch > 128 || (o.flash && !cuda))
         throw std::runtime_error("Probe outside measured workspace envelope.");
     o.mask = number("MIQOS_MASK", 0);

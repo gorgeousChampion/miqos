@@ -70,7 +70,7 @@ void report(const Metrics& s, const Job& j) {
     std::cout << "\nllama.cpp b13361  " << (j.target == Target::cuda ? "CUDA" : j.need.luid ? "Vulkan" : "CPU")
         << "  context=" << j.context << " allocated_ctx=" << s.context_allocated
         << " threads=" << j.threads << " offload=" << j.offload
-        << " cache=" << (j.q8_keys ? "Q8_0/F16" : "F16/F16") << " gpu_cache=" << j.gpu_cache
+        << " cache=" << profile(j.cache)->key.name << "/" << profile(j.cache)->value.name << " gpu_cache=" << j.gpu_cache
         << "\n" << std::fixed << std::setprecision(3)
         << "load_ms=" << s.load_ms << " context_ms=" << s.context_ms << " first_ms=" << s.first_ms
         << " prompt_ms=" << s.prompt_ms << " generation_ms=" << s.generation_ms
@@ -365,11 +365,13 @@ void validate(const Plan& p, const planning::Request& r, Count tokens) {
         gpu == (k.gpu_layers > 0) && (!r.require_gpu || gpu) &&
         k.output_on_device == gpu && (gpu || !k.cache_on_device),
         "Invalid context, token count or placement.");
-    check((k.cache == "FP16" && k.technique == "standard") ||
-        (r.advanced && p.target != Target::cuda && (!gpu || k.cache_on_device) &&
-         k.cache == "Q8_0 keys / FP16 values" &&
-         k.technique == "quantized keys"),
-        "Unverified cache method.");
+    const auto* pair = profile(k.cache, k.technique);
+    check(pair && r.permits(pair->id) && (pair->id == Cache::f16 ||
+        (p.target == Target::cpu && (pair->id == Cache::q8_f16 || pair->id == Cache::bf16)) ||
+        (k.cache_on_device && p.architecture == "qwen2" &&
+         ((p.target == Target::vulkan && pair->id == Cache::q8_f16) ||
+          (p.target == Target::cuda && k.gpu_layers == k.layers)))),
+        "Unverified cache method or missing consent.");
 }
 
 int run(const HardwareProfile& hw, const planning::Request& r, const Options& o, std::stop_token stop) {
@@ -377,7 +379,7 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
     (void)hw; (void)r; (void)o; (void)stop;
     throw std::runtime_error("Offline build. Run scripts/fetch-llama.ps1 and reconfigure.");
 #else
-    check(!o.prompt.empty() && o.prompt.size() <= 8192 && !o.model.empty() && (!o.engine.empty() || o.automatic),
+    check((o.capacity || !o.prompt.empty()) && o.prompt.size() <= 8192 && !o.model.empty() && (!o.engine.empty() || o.automatic),
           "Provide an engine directory, one model and a prompt.");
     Console console;
     auto abort = [&] { return stop.stop_requested() || InterlockedCompareExchange(&interrupted, 0, 0); };
@@ -425,12 +427,14 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
     for (auto& engine : registry.backends) {
         engine.tune_batch = true;
         engine.tune_flash = engine.target == Target::cuda;
+        if (engine.target == Target::cpu && model.revision == stories_digest)
+            engine.techniques.push_back({Cache::bf16, Support::experimental, "llama"});
 #ifdef MIQOS_PROBE
         if (probe::number("MIQOS_Q8", 0))
-            std::erase_if(engine.techniques, [](const auto& t) { return !t.fp16_values; });
+            std::erase_if(engine.techniques, [](const auto& t) { return t.pair != Cache::q8_f16; });
 #endif
         if (engine.target != Target::vulkan) continue;
-        std::erase_if(engine.techniques, [](const auto& t) { return t.advanced && !t.fp16_values; });
+        std::erase_if(engine.techniques, [](const auto& t) { return profile(t.pair)->flash; });
         engine.host_experts = false;
     }
     std::vector<Acceleration> proof;
@@ -443,10 +447,15 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
                 fs::is_regular_file(fs::path(system) / L"nvcuda.dll");
             if (driver) {
                 for (const auto& gpu : hw.gpu.adapters) {
-                    if (gpu.vendor_id == 0x10de && gpu.physical_adapter_count == 1u)
-                        proof.push_back({gpu.adapter_luid, gpu.vendor_id, Target::cuda,
-                                         Support::experimental,
-                                         "NVIDIA adapter and CUDA driver present; worker checks CUDA PCI identity", {}});
+                    if (gpu.vendor_id != 0x10de || gpu.physical_adapter_count != 1u) continue;
+                    proof.push_back({gpu.adapter_luid, gpu.vendor_id, Target::cuda, Support::experimental,
+                                     "NVIDIA adapter and CUDA driver present; worker checks CUDA PCI identity", {}});
+                    // Development evidence, not a driver/kernel guarantee. The worker
+                    // still verifies the locked modules, PCI identity and cache logs.
+                    if (gpu.device_id == 0x28e0 && model.info.architecture == "qwen2")
+                        for (const auto& pair : profiles)
+                            proof.back().techniques.push_back({"b13361", std::string(pair.method),
+                                                              std::string(pair.label), "qwen2"});
                 }
             }
         }
@@ -478,8 +487,11 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
         j.target = p.target;
         j.gpu_cache = k.cache_on_device;
         j.telemetry = o.telemetry;
-        j.q8_keys = k.cache != "FP16";
+        const auto& format = *profile(k.cache, k.technique);
+        j.cache = format.id;
+        j.settings.flash = format.flash;
 #ifdef MIQOS_PROBE
+        j.probe_options.flash = j.settings.flash;
         probe::configure(j.probe_options, j.target == Target::cuda);
         j.probe_options.parent_profile = inspect_start - probe::start;
         j.probe_options.inspect = plan_start - inspect_start;
@@ -494,15 +506,20 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
         check(SetFilePointerEx(j.file, {}, nullptr, FILE_BEGIN), "Cannot rewind locked model.");
         return j;
     };
+    auto bounded = r;
+    MEMORYSTATUSEX system{};
+    system.dwLength = sizeof(system);
+    check(GlobalMemoryStatusEx(&system), "Cannot establish the private commit allowance.");
+    bounded.commit_limit = std::min<Bytes>(system.ullAvailPageFile, r.limits.ram.cap_bytes);
     if (o.automatic)
-        return optimize(hw, r, o, model, file.get(), registry, proof, prepare, abort, stop);
+        return optimize(hw, bounded, o, model, file.get(), registry, proof, prepare, abort, stop);
     auto execute = [&](const HardwareProfile& current, const Plan& p, const planning::Request& policy, Bytes* reduced_cap) {
         auto j = prepare(current, p, policy);
         std::cout << explain(p, policy, o.details)
                   << "Verifying engine and resources before loading...\n" << std::flush;
         return supervise(j, stop, reduced_cap, nullptr, true);
     };
-    const auto choices = recommend(hw, {&model, 1}, r, registry, proof);
+    const auto choices = recommend(hw, {&model, 1}, bounded, registry, proof);
     if (choices.plans.empty()) {
         for (const auto& reason : choices.rejected) std::cerr << reason.subject << ". " << reason.reason << '\n';
         return 1;
@@ -511,16 +528,18 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
     Bytes reduced{};
     const int exit_code = execute(hw, selected, r, &reduced);
     if (!exit_code || !reduced || stop.stop_requested()) return exit_code;
-    auto retry = r;
+    auto retry = bounded;
     retry.limits.gpu.cap_bytes = std::min(reduced, r.limits.gpu.cap_bytes);
     retry.require_gpu = true;
+    retry.context = retry.preferred_context = selected.key.context;
+    retry.fixed_cache = profile(selected.key.cache, selected.key.technique)->id;
     retry.max_gpu_blocks = selected.key.gpu_layers - 1;
     auto refreshed = detect_hardware(o.telemetry ? GpuProbe::include_nvml : GpuProbe::windows);
     const auto* current = std::get_if<HardwareProfile>(&refreshed);
     if (!current || identify(*current, selected.allocation) != identify(hw, selected.allocation)) return exit_code;
     const auto next = recommend(*current, {&model, 1}, retry, registry, proof);
     for (const auto& p : next.plans) {
-        if (p.key.luid != selected.key.luid || p.key.gpu_layers >= selected.key.gpu_layers ||
+        if (p.target != selected.target || p.key.luid != selected.key.luid || p.key.gpu_layers >= selected.key.gpu_layers ||
             p.key.cache != selected.key.cache || p.key.context != selected.key.context) continue;
         std::cerr << "GPU allowance fell before loading. Retrying once with fewer GPU blocks.\n";
         return execute(*current, p, retry, nullptr);

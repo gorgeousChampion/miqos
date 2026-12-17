@@ -284,6 +284,27 @@ void qwen_placement(const char* path) {
     CHECK(historical.costs.device_weights / mib == 3082 && historical.costs.host_weights / mib == 1378);
     CHECK(historical.costs.device_cache == 160 * mib && historical.costs.host_cache == 64 * mib);
     c.r.max_gpu_blocks = 256;
+    const auto uncompressed = c.best();
+    c.r.fixed_cache = Cache::q8_q4;
+    c.none();
+    c.devices.back().techniques.push_back({"b13361","Flash Attention","Q8_0 keys / Q4_0 values","qwen2"});
+    c.none(); // wrong device
+    c.h.gpu.adapters.front().device_id = 0x28e0;
+    const auto compressed = c.best();
+    CHECK(compressed.costs.device_cache == 91*mib && compressed.costs.device_rotation == 2293760);
+    c.r.limits.gpu.cap_bytes = compressed.allocation.local_bytes + compressed.allocation.non_local_bytes;
+    c.r.fixed_cache.reset();
+    c.r.priority = Priority::speed;
+    CHECK(!c.best().key.cache_on_device || c.best().key.gpu_layers < uncompressed.key.gpu_layers);
+    c.r.auto_cache = true;
+    CHECK(c.best().key.cache_on_device && c.best().key.gpu_layers == 28 && c.best().advanced);
+    c.r.max_gpu_blocks = 27;
+    c.r.fixed_cache = Cache::q8_q4;
+    c.none(); // lower placement fallback cannot silently change pair
+    c.r.fixed_cache.reset();
+    c.r.auto_cache = false;
+    c.r.priority = Priority::balanced;
+    c.r.max_gpu_blocks = 256;
     c.r.limits.gpu.cap_bytes = 3500 * mib;
     const auto p = c.best();
     const auto& a = p.allocation;
@@ -306,11 +327,11 @@ void advanced_placement() {
     c.devices.push_back(add_gpu(c.h));
     c.r.require_gpu = true;
     c.r.priority = Priority::speed;
-    c.r.advanced = true;
+    c.r.auto_cache = true;
     auto& cap = c.r.limits.gpu.cap_bytes;
     auto p = c.best();
     const auto base = p.allocation.local_bytes + p.allocation.non_local_bytes - p.costs.device_cache;
-    cap = base + 34 * mib / 8;
+    cap = base + 34 * mib / 8 + 4 * (128 * 128 + 64 * 64) * 4;
     CHECK(!c.best().advanced);
     auto& features = c.devices[0].techniques;
     const auto build = c.registry.backends[1].revision;
@@ -325,7 +346,7 @@ void advanced_placement() {
     c.r.priority = Priority::quality;
     CHECK(!c.best().advanced);
     c.r.priority = Priority::speed;
-    c.r.advanced = false;
+    c.r.auto_cache = false;
     CHECK(!c.best().advanced);
 
     c.models[0] = model(true);

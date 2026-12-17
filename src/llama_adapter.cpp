@@ -25,6 +25,16 @@ void record(Metrics& s, const GpuTelemetry& t) {
 bool abort_requested(void* p) { return cancelled(*static_cast<Channel*>(p)); }
 bool keep_loading(float, void* p) { return !abort_requested(p); }
 
+ggml_type ggml_precision(Precision type) {
+    switch (type) {
+    case Precision::f16: return GGML_TYPE_F16;
+    case Precision::bf16: return GGML_TYPE_BF16;
+    case Precision::q8: return GGML_TYPE_Q8_0;
+    case Precision::q4: return GGML_TYPE_Q4_0;
+    }
+    throw std::runtime_error("Unknown cache precision.");
+}
+
 void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FILE* file) {
     const auto& j = c.job;
     auto& s = c.stats;
@@ -77,8 +87,9 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
     cp.n_ubatch = j.probe_options.micro;
     if (j.probe_options.flash) cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
 #endif
-    cp.type_k = j.q8_keys ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
-    cp.type_v = GGML_TYPE_F16;
+    const auto& format = *profile(j.cache);
+    cp.type_k = ggml_precision(format.key.type);
+    cp.type_v = ggml_precision(format.value.type);
     cp.abort_callback = abort_requested;
     cp.abort_callback_data = &c;
     std::unique_ptr<llama_context, decltype(api.llama_free)> context(
@@ -99,7 +110,9 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
     if (verify_settings) require(api.llama_n_threads(ctx) == cp.n_threads && api.llama_n_threads_batch(ctx) == cp.n_threads_batch &&
             api.llama_n_batch(ctx) == cp.n_batch && api.llama_n_ubatch(ctx) == cp.n_ubatch,
             "Backend changed requested batch or thread settings.");
-    require(!j.settings.flash || InterlockedCompareExchange(&c.flash_confirmed, 0, 0) == 1,
+    require(j.cache == Cache::f16 || InterlockedCompareExchange(&c.cache_confirmed, 0, 0) == 1,
+            "Backend did not confirm requested K and V formats.");
+    require(cp.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_ENABLED || InterlockedCompareExchange(&c.flash_confirmed, 0, 0) == 1,
             "Backend did not confirm Flash Attention.");
     const auto complete = [&](Clock::time_point request_start) {
         llama_pos position = 0;
@@ -203,9 +216,16 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
 
 void run_llama(Channel& c) {
     const auto& j = c.job;
+    const auto* format = profile(j.cache);
+    require(format && (!format->flash || j.settings.flash) &&
+            (j.cache == Cache::f16 ||
+             (j.target == Target::cuda && j.gpu_cache && j.identity.device == 0x28e0 && j.offload == j.layers + 1) ||
+             (j.target == Target::cpu && (j.cache == Cache::q8_f16 || j.cache == Cache::bf16)) ||
+             (j.target == Target::vulkan && j.gpu_cache && j.cache == Cache::q8_f16)),
+            "Unsupported cache placement or precision.");
     require((j.settings.batch == 128 || j.settings.batch == 64) &&
             (j.settings.micro == 128 || j.settings.micro == 64) && j.settings.micro <= j.settings.batch &&
-            (!j.settings.flash || (j.target == Target::cuda && !j.q8_keys && j.gpu_cache &&
+            (!j.settings.flash || (j.target == Target::cuda && j.gpu_cache &&
                                    j.offload == j.layers + 1)) &&
             j.context && j.context <= 1048576 && j.tokens && j.tokens <= 2048 && j.tokens < j.context &&
             j.threads && j.threads <= 1024 && j.layers && j.layers <= 256 &&
@@ -235,10 +255,23 @@ void run_llama(Channel& c) {
 #endif
     const auto block = symbol<decltype(&ggml_blck_size)>(api.base, "ggml_blck_size");
     const auto bytes = symbol<decltype(&ggml_type_size)>(api.base, "ggml_type_size");
-    require(block(GGML_TYPE_F16) == 1 && bytes(GGML_TYPE_F16) == 2 &&
-            (!j.q8_keys || (block(GGML_TYPE_Q8_0) == 32 && bytes(GGML_TYPE_Q8_0) == 34)),
-            "Installed cache layout disagrees with the planned block size.");
+    for (const Row row : {format->key, format->value}) {
+        const auto type = ggml_precision(row.type);
+        require(block(type) == row.elements && bytes(type) == row.bytes,
+                "Installed cache layout disagrees with the planned block size.");
+    }
     api.llama_log_set([](ggml_log_level level, const char* message, void* user) {
+        if (message && std::strstr(message, "llama_kv_cache: size =")) {
+            auto& channel = *static_cast<Channel*>(user);
+            const auto* pair = profile(channel.job.cache);
+            char key[32]{}, value[32]{};
+            std::snprintf(key, sizeof(key), "K (%s):", pair->key.name.data());
+            std::snprintf(value, sizeof(value), "V (%s):", pair->value.name.data());
+            const auto* k = std::strstr(message, "K (");
+            const auto* v = std::strstr(message, "V (");
+            if (k && v && !_strnicmp(k, key, std::strlen(key)) && !_strnicmp(v, value, std::strlen(value)))
+                InterlockedExchange(&channel.cache_confirmed, 1);
+        }
         if (message && std::strstr(message, "llama_context: flash_attn") &&
             std::strstr(message, "= enabled"))
             InterlockedExchange(&static_cast<Channel*>(user)->flash_confirmed, 1);

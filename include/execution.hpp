@@ -10,7 +10,7 @@ struct Options {
     std::uint32_t tokens = 64;
     planning::Target target = planning::Target::vulkan;
     bool telemetry = false, details = false;
-    bool automatic = false, fixed_backend = false;
+    bool automatic = false, fixed_backend = false, capacity = false;
     optimization::Options optimization;
     std::filesystem::path history;
     bool persist = true;

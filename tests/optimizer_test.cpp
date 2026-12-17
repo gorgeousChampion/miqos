@@ -85,6 +85,69 @@ void generation() {
     CHECK(f.space().candidates.empty());
 }
 
+void cache_and_capacity() {
+    DenseCache q{28,28,4,128,128,4096,1,28};
+    const auto half = cache_storage(q, Cache::f16);
+    CHECK(half && half->device == 224*mib && !half->tables);
+    CHECK(cache_storage(q, Cache::bf16)->device == half->device);
+    auto mixed = cache_storage(q, Cache::q8_q4);
+    CHECK(mixed && mixed->keys == 119*mib/2 && mixed->values == 63*mib/2);
+    CHECK(mixed->device == 91*mib && mixed->device_rotation == 2293760 && mixed->tables == 81920);
+    q.device_layers = 20;
+    const auto split = cache_storage(q, Cache::q4);
+    CHECK(split && split->host == 18*mib && split->device == 45*mib && split->host_rotation == 655360);
+    DenseCache multi{3,8,1,64,32,257,2,0};
+    const auto mq = cache_storage(multi, Cache::q8_f16);
+    CHECK(mq && mq->cells == 1024 && mq->host == 3*1024*(68+64) && mq->tables == 16384);
+    CHECK(!cache_storage(multi, Cache::q8)); // unequal head sizes outside verified FA
+    multi.key_width = 48;
+    CHECK(!cache_storage(multi, Cache::q8_f16));
+    multi.kv_heads = 3;
+    CHECK(!cache_storage(multi, Cache::f16));
+    q.context = UINT64_MAX;
+    CHECK(!cache_storage(q, Cache::f16));
+    q.context = 4096;
+    q.layers = UINT64_MAX;
+    CHECK(!cache_storage(q, Cache::q8));
+    CHECK(!cache_storage(q, static_cast<Cache>(99)));
+
+    Fixture f;
+    f.m.info.attention.context = 131072;
+    for (Count length = 4096; length <= 131072; length *= 2) {
+        f.r.preferred_context = length;
+        CHECK(f.space(Goal::context).candidates.front().plan.key.context == length);
+    }
+    f.r.commit_limit = 480*mib;
+    const auto initial = f.space(Goal::context);
+    CHECK(!initial.candidates.empty());
+    const auto maximum = initial.candidates.front().plan.key.context;
+    CHECK(maximum < 131072 && maximum % 256 == 0);
+    f.r.auto_cache = true;
+    const auto more = f.space(Goal::context);
+    CHECK(more.candidates.front().plan.key.context > maximum && more.candidates.front().plan.advanced);
+    f.r.priority = Priority::quality;
+    CHECK(f.space(Goal::context).candidates.front().plan.key.context == maximum);
+    f.r.fixed_cache = Cache::q8_f16;
+    CHECK(f.space().candidates.empty());
+    f.r.priority = Priority::speed;
+    f.r.fixed_cache = Cache::q4;
+    CHECK(f.space().candidates.empty()); // CPU evidence missing
+    f.r.fixed_cache.reset();
+    f.r.commit_limit = 1;
+    CHECK(f.space().candidates.empty());
+
+    Fixture g;
+    g.proof.push_back(add_gpu(g.hw));
+    g.r.require_gpu = g.r.auto_cache = true;
+    g.r.fixed_cache = Cache::q8;
+    CHECK(g.space().candidates.empty());
+    g.proof.front().techniques.push_back({"b13361","Flash Attention","Q8_0","llama"});
+    auto compressed = g.space();
+    CHECK(!compressed.candidates.empty() && compressed.candidates.front().settings.flash);
+    g.hw.gpu.adapters.front().memory.local->budget_bytes = mib;
+    CHECK(g.space().candidates.empty());
+}
+
 void forecasts() {
     Fixture f;
     f.hw.cpu.physical_cores = 18;
@@ -324,6 +387,7 @@ void adaptation() {
 int main() {
     try {
         generation();
+        cache_and_capacity();
         forecasts();
         search_policy();
         evidence();

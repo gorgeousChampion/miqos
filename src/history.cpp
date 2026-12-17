@@ -113,6 +113,8 @@ History open_history(const Options& o, const HardwareProfile& hw, const Request&
           << ' ' << r.limits.gpu.cap_bytes << ' ' << r.limits.gpu.reserve_bytes << ' ' << r.reserve_cores
           << ' ' << o.tokens << ' ' << model.info.file_bytes << ' ' << o.telemetry << ' '
           << sha256({reinterpret_cast<const char*>(o.prompt.data()), o.prompt.size()*sizeof(wchar_t)});
+    if (r.fixed_cache || r.auto_cache || r.advanced)
+        input << " kv " << r.auto_cache << ' ' << r.advanced << ' ' << int(r.fixed_cache.value_or(Cache::f16));
     // Check the bucket first so an ordinary Instant miss never scans model weights.
     // Short path components are lookup hints only. Bind every field in
     // full in the protected record, including the exact model and CLI.

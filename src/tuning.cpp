@@ -72,7 +72,8 @@ void explain_search(const opt::Space& space, const opt::Decision& result, double
         std::cout << "Request-level break-even is unestablished.\n";
     if (space.excluded) std::cout << "Ruled out " << space.excluded
         << " settings that exceeded the limits or did not meet the requirements.\n";
-    if (c.settings.flash) std::cout << "Using Flash Attention after matching the reference output.\n";
+    if (opt::baseline(c.plan).flash) std::cout << "Flash Attention required by the value cache.\n";
+    else if (c.settings.flash) std::cout << "Using Flash Attention after matching the reference output.\n";
     if (c.settings.affinity) std::cout << "Using a measured subset of CPU cores.\n";
     if (!details) return;
     std::cout << "Optimizer generated=" << space.generated << " hard_rejected=" << space.excluded
@@ -143,6 +144,38 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
     const auto elapsed = [&] { return std::chrono::duration<double,std::milli>(Clock::now() - start).count(); };
     const auto abort = [&] { return cancelled() || (mode != opt::Mode::instant && remaining() <= 0); };
     if (model.info.experts.value_or(0)) throw std::runtime_error("No verified expert placement adapter for this model.");
+    if (o.capacity) {
+        std::cout << "Model-declared context " << model.info.attention.context.value_or(0)
+                  << ". Adapter policy ceiling 1048576, one sequence. Backend allocation unverified.\n"
+                  << "Estimates include " << o.tokens << " reply tokens. Empirical and retrieval limits unknown.\n";
+        bool found = false;
+        for (const auto& format : profiles) {
+            if (!r.permits(format.id)) continue;
+            auto query = r;
+            query.fixed_cache = format.id;
+            const auto result = opt::generate(hw, model, query, registry, proof, opt::Goal::context, {1, o.tokens});
+            std::cout << format.label << "  ";
+            if (result.candidates.empty()) {
+                std::cout << "No eligible placement at required context.\n";
+                if (o.details) for (const auto& e : result.rejected)
+                    std::cout << "  " << e.subject << ". " << e.reason << '\n';
+                continue;
+            }
+            found = true;
+            const auto& best = result.candidates.front();
+            const auto maximum = best.plan.key.context;
+            std::cout << "Estimated memory-feasible maximum within request " << maximum
+                      << " (prompt up to " << maximum - o.tokens << "). ";
+            describe(best);
+            std::cout << "\n  Representative lengths in range";
+            for (Count n = 4096; n <= 1048576; n *= 2)
+                if (n >= r.context && n <= maximum) std::cout << ' ' << n;
+            std::cout << '\n';
+            if (o.details) std::cout << explain(best.plan, query, true, true);
+        }
+        if (!found) std::cerr << "No compatible capacity estimate. Check consent, context, budgets and backend.\n";
+        return found ? 0 : 1;
+    }
     const auto length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, o.prompt.data(),
                                            static_cast<int>(o.prompt.size()), nullptr, 0, nullptr, nullptr);
     if (length <= 0 || length > 8192) throw std::runtime_error("Invalid or oversized prompt.");
@@ -246,7 +279,7 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
     if (!matches(list[selected]) || (decision.observed && (operating_identity(hw) != operating_identity(current)
         || !still_valid(list[0]) || !still_valid(list[selected])))) {
         const auto it = std::find_if(list.begin(), list.end(), [&](const auto& c) {
-            return c.settings == opt::Settings{} && matches(c);
+            return c.settings == opt::baseline(c.plan) && matches(c);
         });
         if (it == list.end()) {
             std::cerr << "No safe fallback remains under current conditions.\n";
@@ -274,6 +307,7 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
     if (!code || !reduced || fallbacks || cancelled()) return code;
     auto retry = r;
     retry.require_gpu = true;
+    retry.fixed_cache = profile(chosen.plan.key.cache, chosen.plan.key.technique)->id;
     retry.context = retry.preferred_context = chosen.plan.key.context;
     retry.limits.gpu.cap_bytes = std::min(reduced, r.limits.gpu.cap_bytes);
     retry.max_gpu_blocks = chosen.plan.key.gpu_layers - 1;
@@ -281,7 +315,7 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
     auto lower = opt::generate(current, model, retry, registry, proof, o.optimization.goal, work);
     for (const auto& c : lower.candidates) {
         if (c.plan.target != chosen.plan.target || c.plan.key.luid != chosen.plan.key.luid ||
-            c.settings != opt::Settings{} || !matches(c) || !fits(current, retry, c.plan)) continue;
+            c.settings != opt::baseline(c.plan) || !matches(c) || !fits(current, retry, c.plan)) continue;
         ++fallbacks;
         std::cerr << "GPU allowance fell before loading. Retrying once with fewer GPU blocks.\n";
         return launch(current, retry, c, nullptr);

@@ -280,3 +280,33 @@ verified partial and no-op resume, real GPU hits and an operating-point
 rejection. A hit alone does not demonstrate a ranking benefit. Keep
 calibration separate from independent evaluation. Revisit the suite
 protocol if the CLI, hardware coverage or measurement lifecycle changes.
+
+## KV storage and capability boundaries, 6D.1
+
+Keep the hashed b13361 adapter. The [context checks](https://github.com/ggml-org/llama.cpp/blob/b13361/src/llama-context.cpp#L4385-L4414)
+require Flash Attention for quantized V. The [cache allocator](https://github.com/ggml-org/llama.cpp/blob/b13361/src/llama-kv-cache.cpp#L255-L373)
+also allocates per-layer rotations and host tables. Charge these separately
+from payload. A type enum or CLI parser cannot establish kernel coverage.
+Gate new pairs on isolated allocation and decode evidence and explicit
+consent. Revisit on build, device or architecture changes. Do not import
+fork enum values. TheTom turbo2 uses 43, which means F8_E4M3 here.
+
+## Cache consent and capacity, 6D.1
+
+The isolated 8-token runs in build/m6d1/pairs confirm BF16 on Stories
+CPU and BF16, Q8/F16, Q8/Q8, Q8/Q4 and Q4/Q4 on full Qwen CUDA.
+Restrict these CUDA paths to 10de:28e0, matching Qwen2 attention
+geometry and at most 4096 tokens. These tests do not prove partial,
+other-device, architecture or quality support. BF16 saves no space.
+Keep it explicit. Require --kv auto or the chosen pair for new lossy
+formats. Keep quality priority at FP16 and preserve legacy --advanced.
+Use required Flash as the baseline of quantized V, distinct from an
+optional tuned FP16 override. A failed worker cannot change precision.
+
+Include the Windows private commit ceiling in the monotone capacity
+search before picking a context. Checking only after selection could
+discard every placement even when a shorter preferred length fits.
+At 5300 MiB GPU the live 8192 MiB RAM request chose host FP16.
+6700 MiB instead required device Q4 and succeeded. See optimizer.policy,
+planning.qwen_cuda and 017. Revisit the heuristic caution margins with
+independent evidence. Allocation cannot certify retrieval or speed.

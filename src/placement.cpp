@@ -19,6 +19,44 @@ Bytes padded(Bytes bytes, Bytes unit) {
 }
 } // namespace
 
+std::optional<CacheStorage> cache_storage(DenseCache d, Cache id) {
+    const auto* p = profile(id);
+    if (!p || !d.context || !d.sequences || !d.layers || d.device_layers > d.layers ||
+        !d.heads || !d.kv_heads || d.heads % d.kv_heads || !d.key_width || !d.value_width ||
+        d.key_width % p->key.elements || d.value_width % p->value.elements ||
+        (p->flash && d.key_width != d.value_width)) return {};
+    try {
+        const auto cells = mul(padded(d.context, 256), d.sequences);
+        if (cells > std::numeric_limits<Count>::max()) return {};
+        const auto tensor = [&](Row row, Bytes width) {
+            const auto bytes = mul(width / row.elements, row.bytes);
+            // Padding cells already aligns every dense tensor to 256 bytes.
+            return mul(mul(bytes, d.kv_heads), cells);
+        };
+        const auto k = tensor(p->key, d.key_width);
+        const auto v = tensor(p->value, d.value_width);
+        const auto payload = add(k, v);
+        const auto square = [](Bytes n) { return mul(4, mul(n, n)); };
+        Bytes rotation = 0, tables = 0;
+        if (p->key.elements > 1 && d.key_width % 64 == 0)
+            rotation = square(d.key_width & (~d.key_width + 1)); // largest dividing power of two
+        if (p->value.elements > 1 && d.value_width % 64 == 0)
+            rotation = add(rotation, square(64));
+        if (rotation) {
+            for (Bytes n = 64; n <= std::max(d.key_width, d.value_width); n = mul(n, 2))
+                tables = add(tables, square(n));
+        }
+        const auto host = d.layers - d.device_layers;
+        // Check the complete storage even if each pool fits individually.
+        (void)add(mul(add(payload, rotation), d.layers), tables);
+        return CacheStorage{cells, mul(k, d.layers), mul(v, d.layers), mul(payload, host),
+                       mul(payload, d.device_layers), mul(rotation, host),
+                       mul(rotation, d.device_layers), tables};
+    } catch (const detail::Overflow&) {
+        return {};
+    }
+}
+
 std::optional<MemoryRequest> Footprint::allocation(std::optional<Bytes> luid) const {
     try {
         return MemoryRequest{
@@ -210,17 +248,15 @@ Footprint estimate(const gguf::Inspection& m, const Layout& l, const Backend& en
     // Keep input embeddings resident on the host. A tied output may need a GPU copy.
     costs.host_weights = m.weight_bytes - moved;
     costs.device_weights = key.output_on_device && !l.output_present ? add(moved, l.embedding) : moved;
-    const auto row = [&](Bytes width) {
-        if (!technique.block_elements || !technique.block_bytes || width % technique.block_elements)
-            throw Missing{"Cache block size is incompatible with the attention head width."};
-        return mul(width / technique.block_elements, technique.block_bytes);
-    };
-    const auto tokens = mul(padded(key.context, 256), key.sequences);
-    const auto values = technique.fp16_values ? mul(2, l.value_width) : row(l.value_width);
-    const auto per_layer = mul(mul(add(row(l.key_width), values), l.kv_heads), tokens);
-    const Count gpu_cache_layers = key.cache_on_device ? key.gpu_layers : 0;
-    costs.device_cache = mul(per_layer, gpu_cache_layers);
-    costs.host_cache = mul(per_layer, l.layers - gpu_cache_layers);
+    const auto storage = cache_storage({l.layers, l.heads, l.kv_heads, l.key_width, l.value_width,
+        key.context, key.sequences, key.cache_on_device ? key.gpu_layers : 0}, technique.pair);
+    if (!storage) throw Missing{"Incompatible cache geometry or cache storage overflow."};
+    const auto tokens = storage->cells;
+    costs.device_cache = storage->device;
+    costs.host_cache = storage->host;
+    costs.host_rotation = storage->host_rotation;
+    costs.device_rotation = storage->device_rotation;
+    costs.rotation_tables = storage->tables;
 
     // Planning envelope for one microbatch of at most 128 tokens. Include
     // attention scores even for fused paths, logits, a staging tensor and
@@ -233,10 +269,11 @@ Footprint estimate(const gguf::Inspection& m, const Layout& l, const Backend& en
     costs.host_buffers = add(add(l.largest, logits), add(64 * mib, key.threads * 4ULL * mib));
     if (first || !key.output_on_device || !key.cache_on_device || key.cpu_expert_layers)
         costs.host_buffers = add(costs.host_buffers, scratch);
+    costs.host_buffers = add(costs.host_buffers, add(costs.host_rotation, costs.rotation_tables));
     costs.host_engine = add(*engine.host_overhead, mul(m.data_offset, 3));
     if (gpu) {
         costs.device_engine = *engine.device_overhead;
-        costs.device_buffers = add(scratch, 128 * mib);
+        costs.device_buffers = add(add(scratch, 128 * mib), costs.device_rotation);
         // b13361 still uses CUDA_Host for output and compute transfers
         // with no_host. Budget the full scratch envelope plus alignment.
         auto staging = *engine.shared_staging;

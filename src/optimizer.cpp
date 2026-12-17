@@ -155,8 +155,10 @@ Space generate(const HardwareProfile& h, const Model& model, const Request& r, c
                 Group group{k.backend, k.luid, k.threads, k.cache, k.cache_on_device,
                             k.gpu_layers == k.layers ? 2u : k.gpu_layers * 4ULL < k.layers * 3ULL ? 0u : 1u, k.context};
                 const auto forecast = predict(h, p, work);
-                Candidate c{p, {}, predicted_cost(p, forecast, goal), {}, false, forecast};
-                if (p.advanced) c.prediction *= 1.05;
+                Candidate c{p, baseline(p), predicted_cost(p, forecast, goal), {}, false, forecast};
+                // Prefer the less aggressive pair for small estimated differences.
+                // These are caution margins, not measured accuracy losses.
+                if (p.advanced) c.prediction *= 1.05 + .02 * (2 - p.cache_bytes_per_element);
                 auto it = frontier.find(group);
                 if (it == frontier.end() || order(c, it->second)) frontier.insert_or_assign(group, std::move(c));
             });
@@ -200,8 +202,8 @@ Space generate(const HardwareProfile& h, const Model& model, const Request& r, c
             if (b.tune_flash && k.luid && k.cache_on_device && k.gpu_layers == k.layers && !seed.plan.advanced)
                 add({128, 128, true});
             if (b.tune_batch && work.prompt_bytes > 64 && ctx >= 128) {
-                add({128, 64});
-                add({64, 64});
+                add({128, 64, seed.settings.flash});
+                add({64, 64, seed.settings.flash});
             }
         }
         if (!k.luid && h.cpu.core_masks.size() > 1)
@@ -229,13 +231,13 @@ Space generate(const HardwareProfile& h, const Model& model, const Request& r, c
 void diversify(Space& space) {
     auto& list = space.candidates;
     std::sort(list.begin(), list.end(), order);
-    auto first = std::find_if(list.begin(), list.end(), [](const auto& c) { return c.settings == Settings{}; });
+    auto first = std::find_if(list.begin(), list.end(), [](const auto& c) { return c.settings == baseline(c.plan); });
     if (first == list.end()) { list.clear(); return; }
     std::rotate(list.begin(), first, first + 1);
     size_t next = 1;
     auto include = [&](auto family) {
         for (size_t i = next; i < list.size() && next < 8; ++i) {
-            if (list[i].settings != Settings{}) continue;
+            if (list[i].settings != baseline(list[i].plan)) continue;
             if (std::none_of(list.begin(), list.begin() + next, [&](const auto& other) {
                 return family(list[i].plan.key) == family(other.plan.key);
             })) {
@@ -245,6 +247,7 @@ void diversify(Space& space) {
         }
     };
     include([](const Key& k) { return std::tie(k.backend, k.luid); });
+    include([](const Key& k) { return k.cache; });
     include([](const Key& k) {
         return std::tuple{k.backend, k.luid, k.luid ? unsigned(k.gpu_layers == k.layers) : k.threads};
     });

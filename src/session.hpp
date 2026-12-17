@@ -40,7 +40,8 @@ struct Job {
     HANDLE file{};
     Count context{}, tokens{}, threads{}, layers{}, offload{};
     Target target = Target::cpu;
-    bool gpu_cache{}, telemetry{}, q8_keys{};
+    bool gpu_cache{}, telemetry{};
+    Cache cache = Cache::f16;
     wchar_t directory[2048]{};
     char prompt[8193]{};
 };
@@ -65,7 +66,7 @@ struct Channel {
 #endif
     Job job;
     volatile LONG cancel{}, written{};
-    volatile LONG flash_confirmed{};
+    volatile LONG flash_confirmed{}, cache_confirmed{};
     char stream[256 * 1024]{};
     char error[512]{};
     char backend_error[768]{};

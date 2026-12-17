@@ -1,6 +1,7 @@
 #pragma once
 
 #include "budget.hpp"
+#include "cache.hpp"
 #include "gguf.hpp"
 
 #include <compare>
@@ -28,6 +29,15 @@ struct Request {
     // Supplied by a trusted caller for evidence matching, never by a GGUF.
     std::string machine_revision, workload_revision;
     Count max_gpu_blocks = 256;
+    std::optional<Bytes> commit_limit; // execution also covers WDDM backing
+    bool auto_cache{}; // explicit consent for experimental compression
+    std::optional<Cache> fixed_cache;
+    [[nodiscard]] bool permits(Cache id) const {
+        if (fixed_cache && id != *fixed_cache) return false;
+        if (id == Cache::f16) return true;
+        if (priority == Priority::quality || validated_only) return false;
+        return fixed_cache || (auto_cache && id != Cache::bf16) || (advanced && id == Cache::q8_f16);
+    }
 };
 
 struct Model {
@@ -53,11 +63,8 @@ struct Acceleration {
 };
 
 struct Technique {
-    std::string name, cache;
-    Count block_elements = 0, block_bytes = 0;
-    bool advanced = false;
+    Cache pair;
     Support status = Support::unknown;
-    bool fp16_values = false; // use block layout for keys only
     std::string_view architecture{}; // optional static restriction for a technique
 };
 
@@ -80,6 +87,8 @@ struct Backend {
 struct Footprint {
     Bytes host_weights{}, device_weights{}, host_cache{}, device_cache{};
     Bytes host_buffers{}, device_buffers{}, host_engine{}, device_engine{}, non_local{};
+    // Included in buffers, shown separately for allocation checks.
+    Bytes host_rotation{}, device_rotation{}, rotation_tables{};
     [[nodiscard]] std::optional<MemoryRequest> allocation(std::optional<Bytes> luid) const;
 };
 

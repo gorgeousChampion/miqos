@@ -32,6 +32,12 @@ struct Settings {
     auto operator<=>(const Settings&) const = default;
 };
 
+// A required kernel is part of the baseline for its pair, not a tuned override.
+inline Settings baseline(const Plan& p) {
+    const auto* format = profile(p.key.cache, p.key.technique);
+    return {128, 128, format && format->flash};
+}
+
 struct Sample {
     // Times include process startup except for the decode interval.
     double first_ms{}, total_ms{}, decode_ms{};

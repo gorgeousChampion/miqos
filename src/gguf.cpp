@@ -280,9 +280,17 @@ void decode_metadata(Inspection& info, const Fields& fields, U64 tensors) {
         compatible = false;
         info.notes.emplace_back("Unsupported artifact type for KV estimates");
     }
-    if (fields.contains(arch + ".attention.sliding_window")) {
+    if (fields.contains(arch + ".attention.sliding_window") ||
+        fields.contains(arch + ".attention.sliding_window_pattern")) {
         compatible = false;
         info.notes.emplace_back("Sliding-window KV estimation unsupported");
+    }
+    for (const auto* suffix : {".attention.kv_lora_rank", ".attention.key_length_mla",
+                               ".attention.value_length_mla", ".ssm.state_size", ".attention.shared_kv_layers"}) {
+        if (fields.contains(arch + suffix)) {
+            compatible = false;
+            info.notes.emplace_back("Nonstandard cache geometry is unsupported");
+        }
     }
     auto number = [&](const char* suffix) -> Number {
         const auto key = arch + suffix;

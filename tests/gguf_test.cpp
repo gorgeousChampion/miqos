@@ -127,6 +127,8 @@ int main(int argc, char** argv) {
         return std::get<Inspection>(parse(pad(directory) + "xx"));
     };
     CHECK(!with_field(field("general.type", 8, text("adapter"))).fp16_kv_bytes_per_token);
+    CHECK(!with_field(field("qwen2.attention.kv_lora_rank", 4, u32(128))).fp16_kv_bytes_per_token);
+    CHECK(!with_field(field("qwen2.attention.sliding_window_pattern", 4, u32(4))).fp16_kv_bytes_per_token);
     CHECK(!with_field(field("qwen2.attention.sliding_window", 4, u32(128))).fp16_kv_bytes_per_token);
     CHECK(!with_field(field("qwen2.attention.head_count_kv", 4, u32(0))).fp16_kv_bytes_per_token);
     CHECK(!with_field(field("qwen2.attention.head_count_kv", 4, u32(3))).fp16_kv_bytes_per_token);

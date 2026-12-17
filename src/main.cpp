@@ -305,6 +305,7 @@ static void print_hardware(const HardwareProfile& profile) {
 static void usage() {
     std::cout << "miqos inspect <file.gguf>\n"
                  "miqos run --prompt TEXT --ram-mib N [--gpu-mib N] [options] <file.gguf>\n"
+                 "miqos run --capacity --ram-mib N [--gpu-mib N] [options] <file.gguf> (estimate only)\n"
                  "      --optimize instant|quick|deep [--seconds N] [--history DIR | --no-history]\n"
                  "      --objective balanced|generation|prefill|first|latency|context|efficiency|responsive\n"
                  "      --requests N  Expected identical cold requests including this one (1 to 1000000)\n"
@@ -315,6 +316,7 @@ static void usage() {
                  "miqos recommend [options] <file.gguf> [more files...]\n"
                  "      --task chat|math|code|summary --priority balanced|quality|speed\n"
                  "      --context N [--prefer-context N] [--sequences N] [--reserve-cores N]\n"
+                 "      [--kv f16|auto|bf16|q8-f16|q8|q8-q4|q4] (non-f16 opts into experimental cache, possible quality loss)\n"
                  "      [--min-bits N] [--advanced] [--validated-only] [--require-gpu] [--details]\n"
                  "      Defaults are chat, balanced, 2048 tokens and one sequence.\n"
                  "      Set a RAM cap to plan. A GPU cap also probes Vulkan.\n"
@@ -351,6 +353,7 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
             if (option == L"--advanced") { request.advanced = true; continue; }
             if (option == L"--validated-only") { request.validated_only = true; continue; }
             if (option == L"--require-gpu") { request.require_gpu = true; continue; }
+            if (command.run && option == L"--capacity") { run.capacity = true; continue; }
             if (command.run && option == L"--no-history") { run.persist = false; continue; }
             if (command.run && option == L"--force-calibration" && !run.optimization.force_calibration) {
                 run.optimization.force_calibration = true;
@@ -367,6 +370,15 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
         }
         if (++i == argc) return false;
         const std::wstring_view value = argv[i];
+        if (command.recommend && option == L"--kv") {
+            if (request.fixed_cache || request.auto_cache) return false;
+            if (value == L"auto") request.auto_cache = true;
+            else {
+                for (const auto& p : planning::profiles) if (p.option == value) request.fixed_cache = p.id;
+                if (!request.fixed_cache) return false;
+            }
+            continue;
+        }
         if (command.run && option == L"--history" && !value.empty()) { run.history = value; continue; }
         if (command.run && option == L"--optimize" && !mode_set) {
             mode_set = true;
@@ -459,9 +471,13 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
     }
     if (command.run) {
 #ifndef MIQOS_PROBE
-        run.automatic = mode_set || goal_set || requests_set || !run.fixed_backend || run.engine.empty();
+        if (run.capacity) {
+            if (mode_set || goal_set || requests_set || !run.prompt.empty() || !run.history.empty()) return false;
+            run.optimization.goal = opt::Goal::context;
+        }
+        run.automatic = run.capacity || mode_set || goal_set || requests_set || !run.fixed_backend || run.engine.empty();
 #else
-        if (mode_set || goal_set || requests_set) return false;
+        if (run.capacity || mode_set || goal_set || requests_set) return false;
         run.fixed_backend = true;
 #endif
         if (!goal_set && request.priority == planning::Priority::speed) run.optimization.goal = opt::Goal::generation;
@@ -470,7 +486,7 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
             policy.responsiveness = miqos::Responsiveness::responsive;
         }
         return command.files.size() == 1 && (run.automatic || !run.engine.empty()) &&
-            !run.prompt.empty() && run.tokens && run.tokens <= 2048 && (run.persist || run.history.empty()) &&
+            (run.capacity || !run.prompt.empty()) && run.tokens && run.tokens <= 2048 && (run.persist || run.history.empty()) &&
             (!run.optimization.seconds || run.optimization.mode != opt::Mode::instant) &&
             (run.optimization.requests == 1 || run.persist) &&
             (!run.optimization.force_calibration || (run.optimization.mode == opt::Mode::deep && run.persist)) &&
