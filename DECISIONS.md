@@ -160,3 +160,14 @@ Keep validation measurements outside calibration storage. Revisit
 resident regret when a production resident lifecycle is available.
 The 012 logs show equal backend predictions and the allocation tie
 break favoring Vulkan. Retain that behavior throughout evaluation.
+
+## Asynchronous probe output · 6C.2
+
+The third flash probe published REQUEST 2 before the supervisor drained
+the final three bytes. Its token IDs matched the other two trials.
+Use the final TOKENS marker as the end of the output stream and require
+identical token ID digests to give consistent text across probe runs.
+Preserve the initial analysis and logs. A hardware rerun would replace
+the evidence for this parser error. See the regression in test_validation.py
+and [013](docs/benchmarks/013-validation.md). Revisit framing for future
+probe formats or if earlier request boundaries become ambiguous.

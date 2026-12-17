@@ -12,9 +12,13 @@ FOLDER = OUT / "resident"
 def probe_outputs(log):
     text = log.read_bytes().replace(b"\r\n", b"\n").split(
         b"Verifying engine and resources before loading...\n", 1)[1]
-    parts = re.split(rb"\nREQUEST id=\d+ [^\n]*\n", text)
-    if len(parts) != 4:
+    # The parent can publish the last timing before draining the final
+    # bytes of worker output. TOKENS is printed only after that drain.
+    body, marker, _ = text.partition(b"\nTOKENS 0 ")
+    parts = re.split(rb"\nREQUEST id=\d+ [^\n]*\n", body)
+    if not marker or len(parts) != 4:
         raise ValueError("Cannot separate probe responses")
+    parts[2] += parts[3]
     return [hashlib.sha256(answer).hexdigest() for answer in parts[:3]]
 
 
@@ -83,7 +87,12 @@ def analyze():
                 continue
             sessions.append(r)
             rows.extend(extract(r))
-    groups, native = defaultdict(list), defaultdict(list)
+    groups, native, token_text = defaultdict(list), defaultdict(list), {}
+    for session in sessions:
+        if session["case"] in plan.RESIDENT:
+            for q, text in zip(session["requests"], probe_outputs(FOLDER / session["log"])):
+                if token_text.setdefault(q["output_sha256"], text) != text:
+                    raise ValueError("Inconsistent probe text for identical token IDs")
     for row in rows:
         if row["case"] == "default" and row["complete"]:
             native[(row["shape"], row["input"], row["prefix"])].append(row)

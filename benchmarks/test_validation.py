@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import hashlib
 from unittest.mock import patch
 
 import regret
@@ -61,6 +62,14 @@ class Validation(unittest.TestCase):
             log.write_text("task 0 | cached n_tokens = 0\ntask 10 | cached n_tokens = 23\n"
                            "task 10 | cached n_tokens = 535\ntask 20 | cached n_tokens = 23\n")
             self.assertEqual(rr.prefix_counts(log), [0, 23, 23])
+
+    def test_worker_tail_after_final_timing(self):
+        with TemporaryDirectory() as temp:
+            log = Path(temp) / "probe.log"
+            log.write_bytes(b"Verifying engine and resources before loading...\r\n"
+                            b"one\nREQUEST id=0 x\nlong\nREQUEST id=1 x\n"
+                            b"sum\nREQUEST id=2 x\n of\nTOKENS 0 1 2 3\n")
+            self.assertEqual(rr.probe_outputs(log)[2], hashlib.sha256(b"sum of").hexdigest())
 
     @patch.object(rr, "prefix_counts", return_value=[0, 0, 0])
     def test_resident_cache_and_lengths(self, prefixes):
