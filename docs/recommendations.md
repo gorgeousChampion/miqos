@@ -64,7 +64,9 @@ See [the measurements](benchmarks/007-planning.md) for process costs.
    CPU and Vulkan profiles for llama.cpp b13361. Both conservatively
    require AVX2 and FMA, a covered architecture, llama or gpt2 tokenizer
    and allowlisted tensor types. [Release assets](https://github.com/ggml-org/llama.cpp/releases/expanded_assets/b13361)
-   give rounded archive sizes of 26.1 and 29.2 MB for the two profiles.
+   include a common Windows Vulkan archive with both backends. The
+   verified archive is 30,597,316 bytes. Earlier reports used rounded
+   release-page labels.
    Installed size, existing installation and additional driver cost are
    unknown. The planner checks no executable.
 4. GPU placement requires complete adapter discovery and scoped compute
@@ -102,7 +104,8 @@ minimum. Each cache and placement is evaluated at those lengths.
   sequence count. Each FP16 element uses two bytes. A quantized row needs
   whole 32-element blocks of 34 bytes for Q8_0 or 18 bytes for Q4_0.
   Compare host-only cache with cache following the blocks. Advanced CPU
-  mode adds Q8_0 keys with FP16 values. Quantized GPU keys and values
+  mode adds Q8_0 keys with FP16 values. The same key-only option is
+  available on the Qwen2 Vulkan profile. Quantized GPU keys and values
   require separate build, architecture, cache and adapter evidence for
   Flash Attention. The basic probe cannot supply this. See the
   [cache and placement options](https://github.com/ggml-org/llama.cpp/blob/master/tools/cli/README.md)
@@ -124,9 +127,10 @@ minimum. Each cache and placement is evaluated at those lengths.
 These figures are provisional planning allowances. Engine mappings,
 temporary copies, allocator fragmentation and real kernel workspaces may
 differ. A measured peak can only increase the corresponding requirement.
-A plan estimates fit in the querying process. A future launcher must
-reinspect changed inputs and use fresh budgets in the actual engine
-process through `Resources::fits_in_engine` before loading.
+A plan estimates fit in the querying process. The [execution adapter](execution.md)
+locks the input and checks fresh budgets in the engine process through
+`Resources::fits_in_engine` before loading. It additionally checks private
+commit and only accepts the subset of profiles it can translate safely.
 
 ## Ranking and evidence
 
@@ -165,9 +169,11 @@ There is no automatic external discovery or import of untrusted profiles.
 Calibration needs trusted nonempty model, machine including driver, and
 workload revisions. The key also binds backend build, task, device,
 technique, cache, context, concurrency, threads, output and layer placement.
-Only matching records with a source, three or more trials, consistent
+The key also distinguishes platform, AC state, CPU limits, GPU deployment,
+reported memory bandwidth and enforced GPU power limit. Only matching
+records with a source, three or more trials, consistent
 positive median times and applicable peaks participate. The caller must
 ensure comparable prompts, output length, quality and meaningful separation
 from measurement noise. The CLI has no calibration database. Tests use
-synthetic records only. Execution, trial collection and validation of
-performance gains remain future work.
+synthetic calibration records. Manual [execution measurements](benchmarks/008-execution.md)
+are separate from ranking. Automatic calibration remains future work.

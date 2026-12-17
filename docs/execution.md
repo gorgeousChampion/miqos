@@ -1,0 +1,78 @@
+# Controlled llama.cpp inference on Windows
+
+Miqos runs a single bounded completion through its llama.cpp b13361 worker.
+The adapter covers CPU and single discrete Vulkan placements, including
+partial offload, with FP16 keys and values. Opt-in Q8_0 keys with FP16
+values were exercised on Qwen2 Vulkan. The profiles remain experimental.
+
+## Acquire and build
+
+With download consent, run `./scripts/fetch-llama.ps1` from the checkout.
+It verifies the [official b13361 archive](https://github.com/ggml-org/llama.cpp/releases/expanded_assets/b13361),
+extracts only the allowlisted DLLs into `build/engine-b13361`, and checks
+the pinned headers and DLLs against the repository manifest. CMake
+verifies the headers and makes a local copy for the Windows x64 adapter.
+The build makes no network requests. The planner and inspector are
+available without engine assets. Configure with `-DMIQOS_LLAMA=OFF` to
+disable execution explicitly.
+
+```powershell
+cmake -S . -B build/m5 -G "Visual Studio 17 2022" -A x64
+cmake --build build/m5 --config Release --parallel
+./build/m5/Release/miqos.exe run --engine-dir build/engine-b13361 --task math --ram-mib 8192 --gpu-mib 7000 --require-gpu --context 2048 --tokens 64 --prompt "Find the sum of the integers from 1 to 100. Solution:" "$model"
+```
+
+Use `--nvml` for optional NVIDIA telemetry. Omit the GPU cap and
+`--require-gpu` for CPU execution. Use Ctrl+C to cancel. Context includes
+the prompt and requested reply. Execution accepts one local GGUF on a fixed
+drive and one sequence. It uses raw prompts, greedy decoding and a maximum
+of 2,048 output tokens. The adapter currently excludes multipart files,
+integrated GPU plans, MoE and Flash Attention profiles. The
+`--task completion` entry is reserved for the approved Stories fixture
+identified by SHA-256. It leaves the regular model license policy in force.
+
+## Worker and resource checks
+
+- The parent opens the model with read sharing only and passes the file
+  handle and arguments through a private shared-memory channel. The worker
+  starts from the same Miqos executable with an explicit system working
+  directory, restricted inherited handles and a small environment. No
+  shell interprets the prompt, paths or generated text.
+- The worker locks and verifies DLLs before loading. It uses the system
+  loader search for OS dependencies, checks required ABI exports, verifies
+  the CPU backend score and matches the selected Vulkan adapter to the
+  installed backend's PCI address. It checks cache block sizes and reads
+  the allocated context. It opens the engine stream through the release
+  UCRT so both Miqos configurations can use the official release DLL.
+- Immediately before loading, it checks new RAM and GPU headroom inside
+  the worker against the original plan and user reserves. A Windows job
+  object limits process count and private commit. The commit screen
+  includes potential WDDM graphics backing. The runtime samples resident
+  RAM and process-local and non-local graphics use against the tighter
+  snapshot allowances. This sampling can miss transient driver allocations.
+  [WDDM backing store](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/sharing-backing-store-with-kmd)
+- The worker releases its model and context on exit. The supervisor propagates
+  failures, checks completion and cancels a worker that stalls or exceeds a
+  limit. It gives cancellation a three-second grace interval, then terminates
+  the job if needed. Process termination also handles parent loss. The job
+  controls resources and lifetime within the current user account. Use trusted
+  model files and system drivers.
+
+## Hardware context
+
+Windows identifies the host platform and AC state. CPU data includes core
+classes and OS-reported maximum, current and limited clocks. These values
+can differ from measured boost behavior. A GPU deployment classification
+uses the host and adapter topology where available. Discrete, integrated
+and detachable adapters are tracked separately. Miqos derives no power
+limit from the GPU name. [Platform role](https://learn.microsoft.com/en-us/windows/win32/api/powerbase/nf-powerbase-powerdetermineplatformroleex)
+[CPU power information](https://learn.microsoft.com/en-us/windows/win32/power/processor-power-information-str)
+
+Supported Windows drivers may report GPU memory clock, temperature and
+maximum bandwidth. Optional NVML adds enforced power limit, draw, graphics
+and memory clocks and temperature for a matched NVIDIA adapter. Unavailable
+fields remain unknown. The calibration key includes platform, AC state,
+CPU clock limits, GPU power limit and reported bandwidth. Optional in-run
+samples and early and late throughput capture the conditions of a trial.
+The probes are read-only. [Windows adapter performance](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_adapter_perfdata)
+[NVML queries](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html)
