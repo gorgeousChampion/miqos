@@ -168,8 +168,9 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
                       << " (prompt up to " << maximum - o.tokens << "). ";
             describe(best);
             std::cout << "\n  Representative lengths in range";
-            for (Count n = 4096; n <= 1048576; n *= 2)
-                if (n >= r.context && n <= maximum) std::cout << ' ' << n;
+            for (Count n = 4096; n < maximum; n *= 2)
+                if (n >= r.context) std::cout << ' ' << n;
+            std::cout << ' ' << maximum;
             std::cout << '\n';
             if (o.details) std::cout << explain(best.plan, query, true, true);
         }

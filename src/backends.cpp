@@ -28,7 +28,6 @@ Registry default_registry() {
     vk.partial = true;
     vk.host_experts = true;
     vk.techniques.push_back({Cache::q8,Support::experimental});
-    vk.techniques.push_back({Cache::q4,Support::experimental});
     vk.techniques.push_back({Cache::q8_f16,Support::experimental,"qwen2"});
     auto cuda = vk;
     cuda.id = "llama.cpp CUDA";
@@ -41,8 +40,8 @@ Registry default_registry() {
     cuda.dependency = "b13361 CUDA 12.4 package, runtime and compatible NVIDIA driver";
     cuda.dependency_download = 779'596'125; // package plus runtime archives
     cuda.techniques.resize(1);
-    for (const auto& pair : profiles) if (pair.id != Cache::f16)
-        cuda.techniques.push_back({pair.id, Support::experimental, "qwen2"});
+    for (const auto id : {Cache::bf16, Cache::q8_f16, Cache::q8, Cache::q8_q4})
+        cuda.techniques.push_back({id, Support::experimental, "qwen2"});
     cuda.host_experts = false;
     cpu.techniques.push_back({Cache::q8_f16,Support::experimental});
 

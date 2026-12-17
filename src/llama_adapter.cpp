@@ -71,6 +71,26 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
     require(count > 0 && static_cast<Count>(count) <= j.context - j.tokens,
             "Prompt plus requested reply exceeds context or tokenizer limit.");
     s.input = static_cast<Count>(count);
+#ifdef MIQOS_PROBE
+    if (j.probe_options.quality) {
+        auto& q = c.trace.quality;
+        if (j.probe_options.depth) {
+            require(j.context == 4096 && j.tokens == 32, "Unexpected retrieval dimensions.");
+            probe::retrieval({input.data(), j.context - j.tokens}, s.input, j.probe_options.depth, q,
+                [&](const char* text) {
+                    std::vector<llama_token> ids(128);
+                    const auto n = api.llama_tokenize(vocab, text, static_cast<int>(std::strlen(text)), ids.data(),
+                                                       static_cast<int>(ids.size()), false, false);
+                    require(n > 0 && n <= static_cast<int>(ids.size()), "Invalid retrieval tokens.");
+                    ids.resize(n);
+                    return ids;
+                });
+            s.input = j.context - j.tokens;
+        }
+        const auto hash = sha256({reinterpret_cast<const char*>(input.data()), s.input * sizeof(llama_token)});
+        std::copy(hash.begin(), hash.end(), q.prompt_hash);
+    }
+#endif
     const auto setup = Clock::now();
     auto cp = api.llama_context_default_params();
     cp.n_ctx = j.context;
@@ -114,22 +134,23 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
             "Backend did not confirm requested K and V formats.");
     require(cp.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_ENABLED || InterlockedCompareExchange(&c.flash_confirmed, 0, 0) == 1,
             "Backend did not confirm Flash Attention.");
+    llama_pos position = 0;
+    const auto decode = [&](std::span<const llama_token> tokens) {
+        require(!cancelled(c), "Cancelled or runtime budget exceeded.");
+        api.llama_batch_ext_clear(batch.get());
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            const auto idx = api.llama_batch_ext_add_token(batch.get(), 0, tokens[i]);
+            require(idx >= 0 && api.llama_batch_ext_set_pos(batch.get(), idx, &position) &&
+                api.llama_batch_ext_set_output_logits(batch.get(), idx, i + 1 == tokens.size()),
+                "Batch construction failed.");
+            ++position;
+        }
+        require(api.llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0,
+                "Decode failed, cancelled or out of cache space.");
+        api.llama_synchronize(ctx);
+    };
     const auto complete = [&](Clock::time_point request_start) {
-        llama_pos position = 0;
-        const auto decode = [&](std::span<const llama_token> tokens) {
-            require(!cancelled(c), "Cancelled or runtime budget exceeded.");
-            api.llama_batch_ext_clear(batch.get());
-            for (size_t i = 0; i < tokens.size(); ++i) {
-                const auto idx = api.llama_batch_ext_add_token(batch.get(), 0, tokens[i]);
-                require(idx >= 0 && api.llama_batch_ext_set_pos(batch.get(), idx, &position) &&
-                    api.llama_batch_ext_set_output_logits(batch.get(), idx, i + 1 == tokens.size()),
-                    "Batch construction failed.");
-                ++position;
-            }
-            require(api.llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0,
-                    "Decode failed, cancelled or out of cache space.");
-            api.llama_synchronize(ctx);
-        };
+        position = 0;
         const auto prefill = Clock::now();
         for (Count offset = 0; offset < s.input; offset += cp.n_batch) {
             decode({input.data() + offset, std::min(cp.n_batch, s.input - offset)});
@@ -187,6 +208,18 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
         InterlockedExchange(&c.trace.completed, i + 1);
     };
     publish(0, start);
+    if (j.probe_options.quality) {
+        auto memory = api.llama_get_memory(ctx);
+        require(memory && guard.measure(), "Cannot start quality replay.");
+        api.llama_memory_clear(memory, true);
+        position = 0;
+        probe::score(c.trace.quality, {input.data(), s.input}, cp.n_batch, decode, [&]() {
+            const auto* values = api.llama_get_logits_ith(ctx, -1);
+            require(values, "Missing replay logits.");
+            return std::span<const float>(values, static_cast<size_t>(api.llama_vocab_n_tokens(vocab)));
+        });
+        require(guard.measure(), "Quality replay exceeded budget.");
+    }
     for (LONG i = 0; i < 2 && j.probe_options.warm[i][0]; ++i) {
         const auto since = Clock::now();
         cpu = probe::cpu_ms();

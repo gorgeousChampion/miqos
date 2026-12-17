@@ -316,7 +316,7 @@ static void usage() {
                  "miqos recommend [options] <file.gguf> [more files...]\n"
                  "      --task chat|math|code|summary --priority balanced|quality|speed\n"
                  "      --context N [--prefer-context N] [--sequences N] [--reserve-cores N]\n"
-                 "      [--kv f16|auto|bf16|q8-f16|q8|q8-q4|q4] (non-f16 opts into experimental cache, possible quality loss)\n"
+                 "      [--kv f16|auto|bf16|q8-f16|q8|q8-q4] (non-f16 opts into experimental cache, possible quality loss)\n"
                  "      [--min-bits N] [--advanced] [--validated-only] [--require-gpu] [--details]\n"
                  "      Defaults are chat, balanced, 2048 tokens and one sequence.\n"
                  "      Set a RAM cap to plan. A GPU cap also probes Vulkan.\n"
@@ -376,6 +376,12 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
             else {
                 for (const auto& p : planning::profiles) if (p.option == value) request.fixed_cache = p.id;
                 if (!request.fixed_cache) return false;
+#ifndef MIQOS_PROBE
+                if (*request.fixed_cache == planning::Cache::q4) {
+                    std::cerr << "Q4_0 keys failed retrieval and generation checks. Available only in the test probe.\n";
+                    return false;
+                }
+#endif
             }
             continue;
         }

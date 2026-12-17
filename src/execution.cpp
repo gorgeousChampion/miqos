@@ -285,7 +285,7 @@ int supervise(const Job& j, std::stop_token stop, Bytes* reduced_gpu_cap, Observ
         return 1;
     }
 #ifdef MIQOS_PROBE
-    probe::report(c.trace, c.job.probe_options);
+    probe::report(c.trace, c.job.probe_options, {c.stream, static_cast<size_t>(offset)});
 #endif
     if (trial) {
         const auto& s = c.stats;
@@ -366,6 +366,9 @@ void validate(const Plan& p, const planning::Request& r, Count tokens) {
         k.output_on_device == gpu && (gpu || !k.cache_on_device),
         "Invalid context, token count or placement.");
     const auto* pair = profile(k.cache, k.technique);
+#ifndef MIQOS_PROBE
+    check(pair && pair->id != Cache::q4, "Q4_0 key quality check failed.");
+#endif
     check(pair && r.permits(pair->id) && (pair->id == Cache::f16 ||
         (p.target == Target::cpu && (pair->id == Cache::q8_f16 || pair->id == Cache::bf16)) ||
         (k.cache_on_device && p.architecture == "qwen2" &&
@@ -430,6 +433,9 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
         if (engine.target == Target::cpu && model.revision == stories_digest)
             engine.techniques.push_back({Cache::bf16, Support::experimental, "llama"});
 #ifdef MIQOS_PROBE
+        // Q4 keys degenerated in 017. Retain only the isolated comparison.
+        if (engine.target == Target::cuda)
+            engine.techniques.push_back({Cache::q4, Support::experimental, "qwen2"});
         if (probe::number("MIQOS_Q8", 0))
             std::erase_if(engine.techniques, [](const auto& t) { return t.pair != Cache::q8_f16; });
 #endif
@@ -453,9 +459,14 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
                     // Development evidence, not a driver/kernel guarantee. The worker
                     // still verifies the locked modules, PCI identity and cache logs.
                     if (gpu.device_id == 0x28e0 && model.info.architecture == "qwen2")
-                        for (const auto& pair : profiles)
-                            proof.back().techniques.push_back({"b13361", std::string(pair.method),
-                                                              std::string(pair.label), "qwen2"});
+                        for (const auto& backend : registry.backends) {
+                            if (backend.target != Target::cuda) continue;
+                            for (const auto& method : backend.techniques) {
+                                const auto& pair = *profile(method.pair);
+                                proof.back().techniques.push_back({"b13361", std::string(pair.method),
+                                                                   std::string(pair.label), "qwen2"});
+                            }
+                        }
                 }
             }
         }

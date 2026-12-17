@@ -310,3 +310,23 @@ At 5300 MiB GPU the live 8192 MiB RAM request chose host FP16.
 6700 MiB instead required device Q4 and succeeded. See optimizer.policy,
 planning.qwen_cuda and 017. Revisit the heuristic caution margins with
 independent evidence. Allocation cannot certify retrieval or speed.
+
+## Exclude Q4 keys after quality failure, 6D.1
+
+Supersedes admission of Q4/Q4 in fb5c428 above. Remove it from the
+default registry, automatic consent and shipping CLI. Keep only the
+test probe. At 4K it missed all three single-position facts. The short
+prompt gave 153.46 sampled suffix perplexity against 34.69 for FP16
+Flash and repeated digits. The memory win is real but did not preserve
+the answer. No kernel or model attribution from one build. Q8/Q4 and
+Q8/Q8 each matched the three FP16 single-code successes. Every format
+missed the multi-code task. Keep the surviving choices experimental.
+Revisit with a corrected backend, independent retrieval tasks, broader
+corpus log loss and matched power. See [017](docs/benchmarks/017-kv.md).
+
+Replay the same tokenized input after the timed answer. Teacher-force
+up to 16 suffix labels and compare a bounded next-token distribution.
+This avoids storing full vocabulary logits or scoring diverged prefixes.
+The bucketed divergence loses information. GPU power drift disqualifies
+the descriptive timings from automatic promotion. Preserve each
+observation independently of the optimizer history.

@@ -209,6 +209,8 @@ struct Search {
             const auto* format = profile(technique.pair);
             if (!format || !usable(technique.status) || !request.permits(technique.pair)) continue;
             const bool advanced = technique.pair != Cache::f16;
+            if (advanced && engine.target == Target::cuda && !request.auto_cache && !request.fixed_cache)
+                continue; // legacy --advanced never authorized CUDA compression
             const std::string method(format->method), label(format->label);
             if (!technique.architecture.empty() && technique.architecture != info.architecture) continue;
             // Restrict CUDA evidence to the b13361 Qwen2 geometry in 017.

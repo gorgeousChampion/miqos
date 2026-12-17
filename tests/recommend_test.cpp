@@ -341,8 +341,12 @@ void advanced_placement() {
     --cap;
     CHECK(!c.best().advanced);
     features.push_back({build, "Flash Attention", "Q4_0", "llama"});
+    c.registry.backends[1].techniques.push_back({Cache::q4, Support::experimental});
+    CHECK(!c.best().advanced); // severe Qwen Q4 key regression excludes automatic use
+    c.r.fixed_cache = Cache::q4; // isolated probe can compare it
     p = c.best();
     CHECK(p.key.cache == "Q4_0" && p.costs.device_cache == 18 * mib / 8);
+    c.r.fixed_cache.reset();
     c.r.priority = Priority::quality;
     CHECK(!c.best().advanced);
     c.r.priority = Priority::speed;

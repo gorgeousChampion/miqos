@@ -36,7 +36,7 @@ struct Request {
         if (fixed_cache && id != *fixed_cache) return false;
         if (id == Cache::f16) return true;
         if (priority == Priority::quality || validated_only) return false;
-        return fixed_cache || (auto_cache && id != Cache::bf16) || (advanced && id == Cache::q8_f16);
+        return fixed_cache || (auto_cache && id != Cache::bf16 && id != Cache::q4) || (advanced && id == Cache::q8_f16);
     }
 };
 

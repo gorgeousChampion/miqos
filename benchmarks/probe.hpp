@@ -3,6 +3,7 @@
 #include <chrono>
 #include <charconv>
 #include <cstdio>
+#include "kv_quality.hpp"
 
 namespace miqos::execution::probe {
 inline double now() {
@@ -13,7 +14,8 @@ inline const double start = now();
 
 struct Options {
     unsigned batch = 128, micro = 128;
-    bool flash{}, idle{};
+    bool flash{}, idle{}, quality{};
+    unsigned depth{};
     DWORD_PTR mask{};
     char warm[2][8193]{};
     double parent_profile{}, inspect{}, planning{}, launch{};
@@ -33,6 +35,7 @@ inline double cpu_ms() {
 }
 
 struct Trace {
+    Quality quality;
     double entry{}, verify{}, modules{}, identity{}, init{}, refresh{}, guard{}, load_start{}, cleanup{}, end{};
     Timing requests[3]{};
     int tokens[3][2048]{};
@@ -59,11 +62,15 @@ inline void configure(Options& o, bool cuda) {
     o.flash = o.flash || number("MIQOS_FLASH", 0) == 1;
     if (!o.micro || o.micro > o.batch || o.batch > 128 || (o.flash && !cuda))
         throw std::runtime_error("Probe outside measured workspace envelope.");
+    o.quality = number("MIQOS_QUALITY", 0) == 1;
+    o.depth = number("MIQOS_DEPTH", 0);
     o.mask = number("MIQOS_MASK", 0);
     o.idle = number("MIQOS_IDLE", 0) == 1;
     if (GetEnvironmentVariableA("MIQOS_SECOND", o.warm[0], 8193) >= 8193 ||
         GetEnvironmentVariableA("MIQOS_THIRD", o.warm[1], 8193) >= 8193)
         throw std::runtime_error("Oversized warm prompt.");
+    if ((o.depth && !o.quality) || (o.quality && (o.warm[0][0] || o.idle)))
+        throw std::runtime_error("Quality measurement requires a separate cold request.");
 }
 
 inline void publish(Trace& t, LONG& reported) {
@@ -78,7 +85,15 @@ inline void publish(Trace& t, LONG& reported) {
     }
 }
 
-inline void report(const Trace& t, const Options& o) {
+inline void report(const Trace& t, const Options& o, std::string_view output) {
+    if (o.quality) {
+        const auto& q = t.quality;
+        std::fprintf(stderr, "\nQUALITY prompt=%.64s labels=%u nll=%.10f positions=%u,%u,%u\nMASS",
+                     q.prompt_hash, q.labels, q.mean_nll, q.positions[0], q.positions[1], q.positions[2]);
+        for (double mass : q.probability) std::fprintf(stderr, " %.12g", mass);
+        std::fprintf(stderr, "\nANSWER ");
+        for (unsigned char byte : output) std::fprintf(stderr, "%02x", static_cast<unsigned>(byte));
+    }
     for (LONG i = 0; i < t.completed && i < 3; ++i) {
         std::fprintf(stderr, "\nTOKENS %ld", i);
         for (unsigned n = 0; n < t.requests[i].output && n < 2048; ++n)
