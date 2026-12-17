@@ -254,5 +254,6 @@ against the initial candidate only. [Benchmark 012](benchmarks/012-optimizer.md)
 contains smoke results. [Benchmark 013](benchmarks/013-validation.md)
 reports independent empirical regret against frozen, feasible manual
 configurations for the prior optimizer. [014](benchmarks/014-adaptive.md)
-uses those prompts for development. Independent validation of this policy
-is deferred to 6C.4.
+uses those prompts for development. [015](benchmarks/015-heldout.md)
+tests this policy on fresh prompts with isolated history on the same
+hardware and weights. Its held-out results are excluded from calibration.
