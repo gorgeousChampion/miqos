@@ -33,6 +33,10 @@ ARCHIVES = {
 }
 CONTEXT = 4096
 OUTPUT = 256
+# The first revision exited immediately on a transient child after Ollama
+# teardown. The grace period below runs between trials. Earlier records
+# retain their original protocol SHA and remain comparable.
+TEARDOWN_PREDECESSOR = "5f50e170b85576125edb8169c856371afc5711580f95afe3f80e039cfd6cb24b"
 # No personal prompt data. ASCII also keeps Windows command-line encoding simple.
 QUESTION = ("Explain how to derive the sum of all integers from 1 to 100. "
             "Then prove the general formula for 1 through n, give two worked "
@@ -579,8 +583,17 @@ def main():
                 raise ValueError(f"Explicit --{engine} path required")
             inputs["executables"][engine] = sha(target)
     config = options.out / "protocol.json"
-    if config.exists() and json.loads(config.read_text()) != inputs:
-        raise ValueError("Benchmark inputs changed. Use a different output directory.")
+    if config.exists():
+        saved = json.loads(config.read_text())
+        if saved != inputs:
+            equivalent = inputs | {"protocol_sha256": TEARDOWN_PREDECESSOR}
+            if saved != equivalent:
+                raise ValueError("Benchmark inputs changed. Use a different output directory.")
+            revision = options.out / "protocol-teardown.json"
+            if not revision.exists():
+                save(revision, {"predecessor": TEARDOWN_PREDECESSOR,
+                                "protocol_sha256": inputs["protocol_sha256"],
+                                "change": "Allow transient process teardown between trials."})
     if not config.exists():
         save(config, inputs)
 
@@ -593,14 +606,11 @@ def main():
                 path = trials / f"{ident}.json"
                 if path.exists():
                     continue
-                engines = {"ollama.exe", "llama-server.exe", "llama-cli.exe", "miqos.exe"}
-                for _, name in Monitor(None).processes().values():
-                    if name.lower() in engines:
-                        raise RuntimeError(f"Existing inference process {name}. Resume when the GPU is free.")
+                require_idle()
                 log = trials / f"{ident}-{time.time_ns()}.log"
                 row = {"case": case, "workload": workload, "round": round_number,
                        "log": log.name, "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                       "power_start": power_source()}
+                       "power_start": power_source(), "protocol_sha256": inputs["protocol_sha256"]}
                 start = time.perf_counter()
                 try:
                     prompt = PROMPTS[workload]
@@ -631,6 +641,19 @@ def main():
     run_lock.close()
 
 
+def require_idle():
+    monitor = Monitor(None)
+    engines = {"ollama.exe", "llama-server.exe", "llama-cli.exe", "miqos.exe"}
+    deadline = time.monotonic() + 10
+    while True:
+        names = {name for _, name in monitor.processes().values() if name.lower() in engines}
+        if not names:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Existing inference processes: {', '.join(sorted(names))}. "
+                               "Resume when those processes have exited.")
+        time.sleep(0.2)
+
+
 if __name__ == "__main__":
     main()
-
