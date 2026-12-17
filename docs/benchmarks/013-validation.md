@@ -4,7 +4,13 @@ Frozen at df9d4c3 against d7cfd4f on the [012 laptop](012-optimizer.md).
 See [matrix, eligibility and rules](013-plan.md). The optimizer, execution
 policy and engine files were unchanged. Three seeded rounds per workload.
 The laptop dynamically adjusts power even on AC. Ranges below are observed
-minima and maxima, not population intervals. All results are local.
+minima and maxima. All results are local to these workloads and hardware.
+
+**Finding.** The automatic choice approached resident decode speed but
+missed a faster cold GPU configuration. The native Ollama comparison
+cannot establish a matched win. On CPU, calibration frequently recovered
+decode performance at substantial up-front cost. No measured wall-time
+break-even was established.
 
 ## Why Vulkan won in 012
 
@@ -104,6 +110,8 @@ One search stopped early for negligible improvement. Adding batch
 variants for longer prompts can crowd thread alternatives out of Quick.
 Deep tested 7/8 and all three chose eight threads, close to manual 8.
 Each history hit loaded 13 observations and restored that setting.
+The first three Quick candidates were all 23-thread settings (128/128,
+64/64, 128/64). The eight-thread candidate at index 3 missed its cutoff.
 Repeated deliveries with the same settings varied widely.
 
 ### Qwen short · 35 in, 32 out
@@ -143,6 +151,9 @@ count private launches, including rejected measurements. Reference and
 Instant runs launched zero. Delivery worker peaks across arms were
 41.7 MiB working set and 53.7 MiB commit for Stories, 1180.2 and 5700.0
 MiB for Qwen. Qwen peak local/shared GPU memory reached 4576/88 MiB.
+All 112 Stories trials were accepted versus two of eight Qwen trials.
+Summed search time including Instant and lookups was 11.380 s for Stories
+and 65.229 s for Qwen. Stories initial free RAM was 4655–4787 MiB.
 Sampled process-tree working sets reached 67.2 and 1216.1 MiB respectively.
 The sampler can miss short peaks.
 
@@ -157,3 +168,176 @@ break-even for any mode. Qwen paid for trials without changing its choice.
 A future test should compare a bounded preflight for unstable operating
 conditions and remaining trial budget against immediate Instant. Preserve
 the acceptance checks and evaluate on fresh prompts.
+
+## Resident follow-up
+
+All 30 sessions completed. One discarded warm-up request, then long
+(1224 input tokens) and short (35), each with 96 outputs. The long
+prompt is the first request of that shape. Miqos cleared KV. Direct
+servers disabled prompt caching. Logs confirmed zero initial cached
+tokens for both direct servers and controlled Ollama. For each task
+only the first cache counter measures prior state. Later counters show
+progress within prefill.
+
+All controlled full placements confirmed 29 layers including output,
+context 4096, 8 threads, batch/microbatch 128/128, device FP16 KV and
+flash disabled except the named variations. Micro uses CUDA 128/64,
+flash uses full CUDA, keys uses Vulkan Q8_0 keys and FP16 values, and
+split uses a 5000 MiB cap with 26 blocks plus output and host KV on CUDA.
+The first two rows in each table are manual test-worker replays.
+Vulkan reproduces the automatic configuration. CUDA is the alternative.
+They do not include optimizer time. Direct denotes llama-server b13361.
+
+Values are medians with observed ranges. Worker times start inside
+the worker. Server TTFT and total include loopback HTTP streaming.
+Decode uses 95 intervals and each engine's decode clock. Compare
+matching text groups and token counts only. A shared digest does not
+establish correctness or task quality. No resident result enters regret.
+
+### Qwen short
+
+| Configuration | Decode tok/s [range] | First ms | Prefill tok/s | Total ms [range] |
+|---|---:|---:|---:|---:|
+| CUDA | 48.62 [46.92–48.70] | 36.6 | 992 | 1990 [1987–2063] |
+| Vulkan | 50.65 [50.29–50.70] | 1034.2 | 34 | 2910 [2869–2915] |
+| Micro | 48.76 [48.36–50.28] | 35.7 | 1016 | 1984 [1924–2000] |
+| Flash | 51.68 [44.50–52.08] | 36.1 | 1003 | 1874 [1858–2176] |
+| Keys | 32.52 [31.45–32.53] | 877.1 | 40 | 3798 [3795–3907] |
+| Split | 33.56 [33.50–33.62] | 144.7 | 273 | 2976 [2957–2982] |
+| Direct CUDA | 44.55 [42.99–48.17] | 81.5 | 1029 | 2197 [2054–2323] |
+| Direct Vulkan | 49.60 [49.57–49.63] | 1109.7 | 33 | 3026 [3012–3040] |
+| Controlled Ollama | 50.15 [45.26–50.28] | 84.3 | 1072 | 1973 [1964–2216] |
+
+Three samples per arm with text digest prefix 584b0604.
+The Vulkan replay approached controlled Ollama decode speed, yet took
+about a second longer to start answering. Direct Vulkan showed a
+similar delay. CUDA and controlled Ollama total ranges overlap.
+
+### Qwen long
+
+| Configuration | Text | Decode tok/s [range] | First ms | Prefill tok/s | Total ms [range] |
+|---|---|---:|---:|---:|---:|
+| CUDA | A | 42.95 [42.77–43.05] | 841.6 | 1457 | 3054 [3031–3065] |
+| Vulkan | B | 46.76 [46.38–47.44] | 6815.5 | 180 | 8864 [8623–9148] |
+| Micro | A | 44.10 [43.24–47.93] | 996.6 | 1230 | 3166 [2891–3194] |
+| Flash | A | 45.35 [43.74–49.52] | 660.2 | 1858 | 2755 [2566–2888] |
+| Keys | B | 27.76 [27.37–28.14] | 7958.8 | 154 | 11334 [11255–11384] |
+| Split | B | 28.42 [27.82–28.44] | 3898.7 | 315 | 7258 [7240–7293] |
+| Direct CUDA | A | 42.68 [42.38–43.69] | 1015.8 | 1229 | 3229 [3190–3287] |
+| Direct Vulkan | B | 46.40 [46.19–46.51] | 6981.3 | 176 | 9029 [8821–9164] |
+| Controlled Ollama | A | 36.67 [31.99–36.77] | 17904.6 | 69 | 20495 [20266–21750] |
+
+Three samples each. Text A starts with SHA-256 3d00194a, B with 9d714fb8.
+CUDA probe and direct CUDA times were consistently far below controlled
+Ollama. Its own prompt evaluation accounted for almost all the gap.
+This experiment cannot isolate the source of that first-shape delay.
+Flash improved median long prefill here. Split saved GPU space at a substantial decode cost,
+yet reduced total long latency versus full Vulkan in the same text group.
+Quantized keys were slower on both prompts.
+
+The original report at 8617b1a grouped the third Flash short output
+separately (bba51b3f). All three token ID digests matched. The timing
+marker preceded the last three bytes in one log. The b528b00 parser
+includes bytes up to the final token report and verifies consistency.
+Reanalysis changed the matching Flash group from n=2, 48.09 tok/s to
+n=3, 51.68 tok/s. Timings and raw files are unchanged. Preserve both
+`resident-report-before-tail-fix.json` and `resident-report.json`.
+
+### Default Ollama and operating conditions
+
+Ollama 0.40.21 defaults used CUDA, 29 layers, 4096 context, 16 threads,
+512/512, FP16 and automatic flash confirmed enabled. Native templating
+produced 1252 and 63 input tokens, with 23 prefix tokens reused on **all
+six** measured requests. This violates the clean-cache criterion.
+Native sampling also differed. No matched win over default is established.
+For context only, long native decode was 50.81 [47.39–50.82] tok/s,
+first 529 ms and total 2400 [2383–2609] ms. Short was 51.94
+[45.46–52.07] tok/s, first 71 ms and total 1900 [1897–2177] ms.
+Both native median totals were lower than the selected Vulkan replay.
+
+Cold startup and peak memory were measured separately. For probes,
+pre-load is entry to load call and includes hardware and worker setup.
+Direct readiness includes loading. Direct load includes context from
+server logs. Ollama readiness precedes the empty preload request.
+Spawn includes the process harness. Values are median ms and maximum
+sampled process-tree working set in MiB. They are not additive.
+
+| Process | Spawn | Pre-load or ready | Load or preload | Tree MiB | Peak °C | Peak W |
+|---|---:|---:|---:|---:|---:|---:|
+| CUDA probe | 17 | 1476 | 2913 | 1107 | 67 | 68.5 |
+| Vulkan probe | 17 | 384 | 4702 | 1127 | 72 | 83.1 |
+| Direct CUDA | 8 | 3046 | 2595 | 1169 | 68 | 69.9 |
+| Direct Vulkan | 32 | 6263 | 6006 | 1111 | 72 | 107.7 |
+| Controlled Ollama | 6 | 8045 | 16379 | 1289 | 71 | 81.7 |
+| Default Ollama | 7 | 5207 | 22498 | 1181 | 71 | 82.0 |
+
+All sessions stayed on AC with 4408–6278 MiB initially available.
+Worker NVML limits varied from 55 to 80 W. Server device samples at
+250 ms reported power draw and temperature but power limit was unavailable.
+Absolute server power readings are device-wide. Different limits, startup
+paths and temperatures prevent a fixed-power ranking. Server processes
+also lack the Miqos worker budget enforcement. All were private launches
+with model release or process cleanup after the last request.
+
+### Deferred 3500 MiB case
+
+After all matrix jobs exited, idle headroom rose to 6030 MiB on AC.
+Resumed the [012](012-optimizer.md) runner with the original protocol.
+It skipped completed cases and checked 6045 MiB at dispatch against
+5300 required. One CUDA-restricted Instant run used 23 threads, 14
+blocks plus output, device KV on offloaded layers, FP16 and 128/128.
+Predicted local plus shared was 3413.125 MiB. Peaks were 2606 + 146 =
+2752 MiB, worker working set 3072 MiB. All 256 outputs completed after
+46 inputs, 4096 context. Search 0.737 ms, first 2344 ms, prompt 80.94
+tok/s, decode 12.354 tok/s, wall 25363 ms. No fallback. Limits 55–80 W,
+peak 63 °C. This is one feasibility result, separate from 011's host-KV
+placement and the independent matrix.
+
+## Reproducing the run
+
+Use the [012 Windows build and fixtures](012-optimizer.md), both complete
+engine archives, the previously verified 6A Ollama model store and the
+installed Ollama executable under LocalAppData. The machine had 24
+physical cores. The harness uses this count to set core reservations.
+Use an idle laptop on AC and a normal account for DPAPI. Keep the original
+Release executables in `build/m6c1/Release`. CLI SHA-256 was
+`477360d17632aadf5ced9db6fe80b8c7179e9ec39de3743521e40ee2fd5741cf`.
+The test-only probe was built with the same sources. No reference
+configuration reads a calibration directory.
+
+```powershell
+python -B benchmarks/test_validation.py
+python -B benchmarks/validate.py cpu
+python -B benchmarks/validate.py gpu
+python -B benchmarks/regret.py
+python -B benchmarks/validate_resident.py
+python -B benchmarks/resident_report.py
+```
+
+The runners use the 6A process lock and a fixed `build/m6c2` root.
+Run in a fresh checkout for an independent replication. Resuming checks
+the saved protocol, row checksum and raw log digest. The per-session
+records, individual server responses, logs, sampled process-tree memory
+and GPU traces stay local. The analysis scripts read the records and
+regenerate `cpu-report.json`, `gpu-report.json` and
+`resident-report.json` with per-trial evidence and median/min/max
+summaries. Reports are derived files. The scripts never feed them to
+Miqos. Search evidence lives only in per-arm private subdirectories.
+
+## Regression and next priorities
+
+All seven offline harness tests passed. Using the 012 configuration
+with a fresh `build/m6c2/regression` tree and both fixtures, Release
+and Debug each passed 26/26 (10.47 s and 8.80 s). No compiler warnings
+found. The build and CTest logs including separate LastTest copies are
+in that directory. The capped artifact is `build/m6c1/qwen-final/cap.json`.
+
+1. Test a backend-neutral comparison of cold loading, first-shape prefill
+   and steady decode. Equal predictions plus a memory tie-break can hide
+   large startup differences.
+2. Before spending Quick's budget, check whether a comparison can finish
+   under current power variation. Keep incompatible samples out of history.
+   Include CPU thread diversity before filling the shortlist with batches.
+3. Recheck first-shape latency and power with a different held-out workload
+   and additional hardware. Keep cold and resident evaluation separate.
+   Any algorithm informed by 013 needs independent new validation.

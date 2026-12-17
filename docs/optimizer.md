@@ -181,4 +181,6 @@ limits. For throughput or context, regret is 100 × (reference − selected)
 / reference. For latency or other minimized costs reverse the numerator.
 Use positive values in matching units. Reported improvement compares
 against the initial candidate only. [Benchmark 012](benchmarks/012-optimizer.md)
-contains smoke results. No global optimum or independent regret is claimed.
+contains smoke results. [Benchmark 013](benchmarks/013-validation.md)
+reports independent empirical regret against frozen, feasible manual
+configurations. The global optimum remains unknown.

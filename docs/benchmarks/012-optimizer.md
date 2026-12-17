@@ -94,8 +94,8 @@ specific fraction of the difference.
 Available RAM was 3611 and 3657 MiB at launch. The separate 3500 MiB
 CUDA cap with 256 output tokens requires 5300 MiB available for the
 smoke screen. It stayed deferred. [011](011-calibration.md) records
-the previous controlled placement. Automatic capped delivery remains
-unverified.
+the previous controlled placement. [013](013-validation.md) subsequently
+verified automatic capped delivery when the RAM screen passed.
 
 ## Unloaded footprint
 
