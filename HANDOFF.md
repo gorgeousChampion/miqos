@@ -1,70 +1,89 @@
-# Miqos handoff
+﻿# Miqos handoff
 
-## Current state
+## Resume at Milestone 6B.2
 
-Milestone 6A is complete. CUDA integration is at `9b5a810`, the benchmark
-runner at `225e965` and the measured teardown revision at `cca28f2`.
-The [benchmark report](docs/benchmarks/009-competitive.md) and this handoff
-close the milestone. Current HEAD and outstanding paths are in
-`build/checkpoints/latest.json`. The owner's `.gitignore` edit remains
-local. Begin automatic tuning only under a new authorized milestone.
+6B.1 verified on Windows 11, 17 December 2026. Read AGENTS.md,
+[DECISIONS.md](DECISIONS.md) and [benchmark 010](docs/benchmarks/010-integrity.md).
+Base `9fb7384`, server probes `8a179d5`, placement and execution probes
+`e3f7532`. The documentation commit follows. See `git log -1` and
+`build/checkpoints/latest.json` for current HEAD and outstanding paths.
+The owner's pre-existing .gitignore edit is unrelated. No live benchmark
+process remained at handoff. Stop before 6C. No automatic tuning.
 
-## Verified evidence
+**Next action** — Check available RAM with
+`./build/m6b/Release/miqos.exe --nvml --ram-mib 8192 --gpu-mib 3500`.
+Qwen partial needs at least 4783 MiB **available** before the balanced
+reserve and additional worker overhead. Last snapshot was 3.10 GiB.
+Only with sufficient headroom and idle engines run the cap command below
+in a new folder. Otherwise work on the offline calibration checks first.
+Never stop other workloads or reduce the guard.
 
-- The approved official b13361 CUDA 12.4 package and runtime matched their
-  published SHA-256 digests. They are under `build/engine-b13361-cuda`.
-  The separate worker verified the explicit DLLs and PCI identity of the
-  RTX 4060 Laptop GPU. CPU and Vulkan use the existing paths.
-- Release and Debug each passed 22 checks. CUDA vendor filtering and
-  CPU fallback have regression coverage. Build with the Visual Studio
-  bundled CMake and the existing verified SDK and Stories file.
-- All 156 benchmark attempts are saved in `build/m6a/matrix/trials/`.
-  `summary.json` contains statistics. The 144 successful runs produced
-  256 tokens including warm-ups. Controlled prompts evaluated 46 and
-  1931 tokens. Default Ollama used 74 and 1959 because of its template.
-  Pilot logs remain under `build/m6a/smoke{1,2,3}/trials/`.
-- Miqos full CUDA produced 46.85 and 47.20 tok/s median on short and long
-  prompts. Direct full CUDA had lower application latency at 10.63 and
-  12.57 s, versus 12.70 and 13.87 s for Miqos. The original
-  `build/m5/inference.csv` retains its verified SHA-256.
+## Verified state and evidence
 
-## Reproduce or resume
+- 24/24 Release and 24/24 Debug. CMake links the verified b13361 SDK
+  adapter. Driver 617.71, RTX 4060 Laptop, i9-14900HX, AC. No new downloads.
+- Preserve `build/m5/inference.csv` and `build/m6a/matrix/` (156 attempts,
+  summary hash unchanged). Under `build/m6b/`, keep `resident/` (8 server
+  sessions and 24 completed requests), `miqos-resident/trials/` (2 sessions
+  and 6 requests), `audit.json`, `cap/trials/` (two pre-load refusals),
+  `stories-733.log`, `stories-735.log`, `stories-738.log` and both
+  `verified-*.log` files. No reason to rerun completed sessions.
+- Controlled Ollama cold TTFT 28–35 s after preload, resident short
+  99–110 ms. Cold decode slowed with FA off. The underlying host/driver
+  stall is unproven. Default warm prompts reused 23 template tokens.
+- All 12 historical CUDA failures reached 3166 MiB local plus 1454–1458
+  shared. b13361 includes output in every GPU suffix. Pageable CPU weights
+  replaced pinned model storage. Full Qwen peak shared fell to 88 MiB.
+  At 3500 MiB the offline plan selects 15 blocks plus output and host KV.
+  Low available RAM prevented live verification. Stories at 735 MiB ran
+  3 blocks plus output. 733 refused and 738 fit all blocks.
+- `initial-build.log` records a duplicate local name, fixed. The first
+  cap diagnostic reported the final GPU failure alone. Mixed-pressure
+  diagnostics now cover RAM too. A reduced pre-load worker allowance can
+  request one lower placement. Synthetic tests cover the retry signal and
+  bounds. A real pressure transition remains unverified.
+
+## Commands
+
+Use the VS bundled CMake PATH in AGENTS.md. The existing m6b build is
+configured. Reconfigure if inputs change. Preserve LastTest.log before
+repeating CTest. Keep distinct evidence filenames for subsequent runs.
 
 ```powershell
-cmake -S . -B build/m6a -G "Visual Studio 17 2022" -A x64 -DMIQOS_STORIES:FILEPATH="$PWD/build/stories15M-q4_0.gguf"
-cmake --build build/m6a --config Release --parallel
-ctest --test-dir build/m6a -C Release --output-on-failure --no-tests=error
-cmake --build build/m6a --config Debug --parallel
-ctest --test-dir build/m6a -C Debug --output-on-failure --no-tests=error
-
 $model = "$HOME\.ollama\models\blobs\sha256-7e03cee8c65b9ebf9ca14ddb010aca27b6b18e6c70f2779e94e7451d9529c091"
-$ollama = (Get-Command ollama).Source
-python -B benchmarks/competitive.py --model $model --ollama $ollama --out build/m6a/matrix
+cmake -S . -B build/m6b -G "Visual Studio 17 2022" -A x64 "-DMIQOS_STORIES:FILEPATH=$PWD/build/stories15M-q4_0.gguf" "-DMIQOS_QWEN:FILEPATH=$model"
+cmake --build build/m6b --config Release --parallel 4
+ctest --test-dir build/m6b -C Release --output-on-failure --no-tests=error
+cmake --build build/m6b --config Debug --parallel 4
+ctest --test-dir build/m6b -C Debug --output-on-failure --no-tests=error
+./build/m6b/Release/recommend_test.exe --qwen $model
+python -B benchmarks/audit.py
 ```
 
-The same output folder skips recorded attempts. Use a fresh folder for
-new measurements. Do not delete or rewrite the original artifacts.
+Future trials only, with sufficient headroom. Same output directory resumes
+the same protocol including failures. Changed inputs require a fresh folder.
 
-## Limits and recovery notes
+```powershell
+python -B benchmarks/calibrate.py --model $model --mode cap --out build/m6b/cap-ready
+python -B benchmarks/calibrate.py --model $model --mode screen --out build/m6b/screen
+```
 
-- All 12 Miqos CUDA partial attempts stopped under the 3500 MiB cap after
-  about 1454–1458 MiB of non-local usage was sampled. Direct CUDA logged
-  a 1378.12 MiB CUDA_Host model buffer for the placement. CUDA's pinned
-  host footprint needs its own estimate before partial planning can be
-  promoted. The user cap and runtime guard stayed in force.
-- The Ollama pilot's hard link was denied. A verified private GGUF copy
-  and the `manifests-v2` path worked. b13361 uses `--load-mode none`
-  for the direct server. `--no-mmap` was rejected.
-- A teardown race stopped the original matrix at 11 attempts. A bounded
-  idle wait let it resume without repeating them. Completed matrices
-  bypass device probes on subsequent resume.
-- Fresh-process benchmark differences include runner build, startup,
-  Flash Attention and thread policy. Warm server behavior remains
-  unverified. Some NVIDIA samples near 590 W are unreliable and were
-  kept in raw data.
+## 6B.2 acceptance work
 
-## Next action
-
-The Milestone 6A acceptance work is complete. Preserve both benchmark
-sets. The next separately authorized scope can address CUDA's non-local
-memory estimation and use the measured baselines for calibration.
+1. Compare partial Qwen predicted vs sampled host/local/shared, actual
+   CUDA buffers, host KV, layer count, 46 inputs and 256 outputs. Guard
+   sampling can miss transient allocations. Review pressure rollback.
+2. Profile equivalent runs before and after any overhead change. Hashing
+   took 1.06–1.41 s and the first identity lookup 531–552 ms. Inspect
+   src/llama_runtime.hpp and src/llama_adapter.cpp. Keep locked SHA-256,
+   PCI matching, fresh worker checks, isolation and cancellation.
+3. Complete benchmarks/calibrate.py and benchmarks/probe.hpp. Only cap and
+   resident modes exercised. Test interrupted screen resume, stop under
+   pressure, validate observed FA, KV, actual CPU affinity and token counts.
+   Separate mismatched power limits, drivers and backend identities in
+   summaries. Check quality and invalidate stale records before reuse.
+   Exercise CPU 4/8 and P/E classes, CUDA/Vulkan, batch/microbatch, FA and
+   Q8 keys. The adaptive screen is bounded to 11 initial + 4 repeat trials.
+   No automatic consumption of this evidence in shipping code.
+4. Extend tests/calibration_test.py and CTest, document limitations and
+   results, update decisions and commit. Keep checkpoints current.

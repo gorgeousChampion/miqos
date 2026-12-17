@@ -61,6 +61,12 @@ identified by SHA-256. It leaves the regular model license policy in force.
   RAM and process-local and non-local graphics use against the tighter
   snapshot allowances. This sampling can miss transient driver allocations.
   [WDDM backing store](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/sharing-backing-store-with-kmd)
+- A lower known GPU allowance during worker preflight can trigger one new
+  worker on the same GPU with fewer blocks and the reduced cap. The retry
+  keeps context and cache precision, and repeats verification and resource
+  checks. Load failures, runtime cancellations and crashes do not retry.
+  [Benchmark 010](benchmarks/010-integrity.md) covers the CUDA host buffer
+  change and the remaining partial verification gap.
 - The worker releases its model and context on exit. The supervisor propagates
   failures, checks completion and cancels a worker that stalls or exceeds a
   limit. It gives cancellation a three-second grace interval, then terminates

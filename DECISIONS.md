@@ -1,0 +1,52 @@
+# Miqos engineering decisions
+
+Keep this record across sessions. Add dated entries when evidence changes
+an important decision. Link any replacement to the entry it supersedes.
+
+## Windows execution boundary · 6A retained in 6B.1 · 17 December 2026
+
+Use a short-lived worker with the pinned b13361 ABI, locked files, SHA-256
+checks, explicit DLL loading, PCI identity checks and a Windows job.
+The parent cannot authorize memory from its DXGI snapshot alone. The
+worker rechecks immediately before load and monitors its own local and
+non-local usage. Shared GPU memory consumes both the combined GPU allowance
+and RAM. Device-wide telemetry cannot replace process-specific counters.
+A DLL path or cached modification time cannot prove integrity. Keep
+verification even though it costs time. See [execution](docs/execution.md),
+[memory](docs/memory.md) and [benchmark 010](docs/benchmarks/010-integrity.md).
+
+## Layer counts and host storage · 6B.1
+
+For [b13361](https://github.com/ggml-org/llama.cpp/blob/b13361/src/llama-model.cpp#L1855-L1879),
+each GPU suffix ends with the output projection. Input embeddings stay on
+the CPU. The earlier assumption of 21 blocks and CPU output at `-ngl 21`
+mispriced both weights and split KV. The real Qwen directory and direct
+buffer logs agree on 20 blocks plus output. Require at least one block.
+Check these semantics again on engine upgrades. See `planning.qwen_cuda`.
+
+Using the same 64 MiB staging estimate for CUDA and Vulkan failed all 12
+6A capped CUDA trials. Simply reducing CUDA layers can increase pinned
+host storage. Use [b13361 no_host](https://github.com/ggml-org/llama.cpp/blob/b13361/src/llama-model.cpp#L1316-L1348)
+for CPU weights, budget CUDA transfer buffers separately and keep the
+combined cap. [Budget assumptions](docs/recommendations.md) are conservative
+estimates. Revise them with per-process high-water evidence. Full CUDA has
+live evidence. Qwen partial still needs adequate free RAM.
+
+Allow one fresh worker after a known pre-load GPU allowance reduction.
+Require fewer blocks, same adapter, same context and cache precision, and
+repeat the normal checks. Reject unknown budgets, crashes and retries after
+output. Never raise the user's caps or terminate other workloads to fit.
+
+## Performance evidence · 6B.1
+
+Separate fresh-process latency from resident requests with empty KV.
+Ollama's empty preload leaves substantial first-use work. Its default
+template reuses a prefix during warm requests. Disabling Flash Attention
+also changes cold decode substantially. [Benchmark 010](docs/benchmarks/010-integrity.md)
+records matched comparisons and remaining uncertainty. Avoid attributing
+the delay to a specific compiler or kernel without a trace.
+
+Keep calibration opt-in and separate from shipping code. Use explicit
+bounded trials, per-trial files and protocol identity checks. Retain raw
+failures. No startup sweep, automatic ranking changes or cache promotion
+from these exploratory samples.

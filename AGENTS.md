@@ -1,11 +1,17 @@
 # Working on Miqos
 
-Read [HANDOFF.md](HANDOFF.md) at the start of every session. Compare its
+Read [HANDOFF.md](HANDOFF.md) and [DECISIONS.md](DECISIONS.md) at the start of every session. Compare the handoff's
 next action with Git status and the latest local checkpoint. Repeat a
 completed step only when the evidence is stale, the code changed, or the
 handoff records a reason to rerun it.
 
 ## Interruption recovery
+
+- Record important engineering decisions in DECISIONS.md as they are made.
+  Include the rationale, rejected alternatives, version-specific backend
+  semantics, supporting tests or measurements and what would justify
+  revisiting the decision. Mark superseded decisions and link replacements.
+  Keep temporary progress and next actions in HANDOFF.md.
 
 - Update HANDOFF.md after each meaningful implementation, debugging,
   testing, or benchmark checkpoint. Update it before expensive operations
