@@ -66,7 +66,7 @@ std::wstring environment() {
 }
 
 void report(const Metrics& s, const Job& j) {
-    std::cout << "\nllama.cpp b13361  " << (j.need.luid ? "Vulkan" : "CPU")
+    std::cout << "\nllama.cpp b13361  " << (j.target == Target::cuda ? "CUDA" : j.need.luid ? "Vulkan" : "CPU")
         << "  context=" << j.context << " allocated_ctx=" << s.context_allocated
         << " threads=" << j.threads << " offload=" << j.offload
         << " cache=" << (j.q8_keys ? "Q8_0/F16" : "F16/F16") << " gpu_cache=" << j.gpu_cache
@@ -258,8 +258,11 @@ int worker(std::wstring_view value) {
 void validate(const Plan& p, const planning::Request& r, Count tokens) {
     const auto& k = p.key;
     const bool gpu = k.luid.has_value();
-    check(k.build == "b13361" && k.backend == (gpu ? "llama.cpp Vulkan" : "llama.cpp CPU")
-        && p.target == (gpu ? Target::vulkan : Target::cpu) && p.status != Support::unknown &&
+    const auto name = p.target == Target::cuda ? "llama.cpp CUDA" :
+                      p.target == Target::vulkan ? "llama.cpp Vulkan" : "llama.cpp CPU";
+    check(k.build == "b13361" && k.backend == name &&
+        (gpu ? (p.target == Target::vulkan || p.target == Target::cuda) : p.target == Target::cpu) &&
+        p.status != Support::unknown &&
         p.status != Support::unsupported && !p.moe && !p.integrated && k.sequences == 1 &&
         r.sequences == 1 && !k.cpu_expert_layers, "No execution adapter for this plan.");
     check(k.context >= r.context && k.context <= 1048576 && tokens && tokens < k.context &&
@@ -268,7 +271,8 @@ void validate(const Plan& p, const planning::Request& r, Count tokens) {
         (!k.output_on_device || k.gpu_layers == k.layers) && (gpu || !k.cache_on_device),
         "Invalid context, token count or placement.");
     check((k.cache == "FP16" && k.technique == "standard") ||
-        (r.advanced && (!gpu || k.cache_on_device) && k.cache == "Q8_0 keys / FP16 values" &&
+        (r.advanced && p.target != Target::cuda && (!gpu || k.cache_on_device) &&
+         k.cache == "Q8_0 keys / FP16 values" &&
          k.technique == "quantized keys"),
         "Unverified cache method.");
 }
@@ -292,6 +296,9 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
     Model model{"Local model", std::get<gguf::Inspection>(std::move(result)), {}, 0};
     if (r.task == Task::completion && model.info.file_bytes == 19077344) model.revision = digest(file.get());
     auto registry = default_registry();
+    std::erase_if(registry.backends, [&](const auto& engine) {
+        return engine.target != Target::cpu && engine.target != o.target;
+    });
     // No untested GPU cache fallback or expert-placement translation.
     for (auto& engine : registry.backends) {
         if (engine.target != Target::vulkan) continue;
@@ -300,7 +307,22 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
     }
     std::vector<Acceleration> proof;
     if (r.limits.gpu.cap_bytes && r.limits.ram.cap_bytes) {
-        proof = probe_vulkan(hw.gpu);
+        if (o.target == Target::vulkan) proof = probe_vulkan(hw.gpu);
+        if (o.target == Target::cuda) {
+            wchar_t system[MAX_PATH]{};
+            const auto length = GetSystemDirectoryW(system, MAX_PATH);
+            const bool driver = length && length < MAX_PATH &&
+                fs::is_regular_file(fs::path(system) / L"nvcuda.dll");
+            const bool package = fs::is_regular_file(o.engine / L"ggml-cuda.dll");
+            if (driver && package) {
+                for (const auto& gpu : hw.gpu.adapters) {
+                    if (gpu.vendor_id == 0x10de && gpu.physical_adapter_count == 1u)
+                        proof.push_back({gpu.adapter_luid, gpu.vendor_id, Target::cuda,
+                                         Support::experimental,
+                                         "NVIDIA adapter and CUDA driver present; worker checks CUDA PCI identity", {}});
+                }
+            }
+        }
         std::erase_if(proof, [&](const auto& a) {
             return std::none_of(hw.gpu.adapters.begin(), hw.gpu.adapters.end(), [&](const auto& gpu) {
                 return gpu.adapter_luid == a.luid && gpu.kind == GpuKind::discrete && !gpu.pci_address.empty();
@@ -329,6 +351,7 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
     j.threads = k.threads;
     j.layers = k.layers;
     j.offload = k.gpu_layers + static_cast<Count>(k.output_on_device);
+    j.target = p.target;
     j.gpu_cache = k.cache_on_device;
     j.telemetry = o.telemetry;
     j.q8_keys = k.cache != "FP16";

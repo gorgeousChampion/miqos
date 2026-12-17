@@ -23,6 +23,7 @@ struct Job {
     DWORD parent{};
     HANDLE file{};
     Count context{}, tokens{}, threads{}, layers{}, offload{};
+    Target target = Target::cpu;
     bool gpu_cache{}, telemetry{}, q8_keys{};
     wchar_t directory[2048]{};
     char prompt[8193]{};

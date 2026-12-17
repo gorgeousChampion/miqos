@@ -153,6 +153,8 @@ struct Search {
         const auto subject = model.id + " / " + engine.id + (gpu ? " / " + gpu->model : "");
         const Acceleration* proof = nullptr;
         if (gpu) {
+            if (engine.vendor && *engine.vendor != gpu->vendor_id)
+                return reject(subject, "Backend does not support this GPU vendor.", Support::unsupported);
             for (const auto& a : acceleration) {
                 if (a.luid == gpu->adapter_luid && a.vendor == gpu->vendor_id && a.target == engine.target &&
                     usable(a.status) && !a.evidence.empty()) {

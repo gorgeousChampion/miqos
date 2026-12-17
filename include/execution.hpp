@@ -8,6 +8,7 @@ struct Options {
     std::filesystem::path engine, model;
     std::wstring prompt;
     std::uint32_t tokens = 64;
+    planning::Target target = planning::Target::vulkan;
     bool telemetry = false, details = false;
 };
 

@@ -15,7 +15,7 @@ inline constexpr std::string_view stories_digest =
     "6151b1929d7f5aa3385d9ddef3393e55587c0a55de661562322bc51dfda93a04";
 enum class Priority { balanced, quality, speed };
 enum class Support { unknown, unsupported, experimental, validated };
-enum class Target { cpu, vulkan, external };
+enum class Target { cpu, vulkan, cuda, external };
 
 struct Request {
     Task task = Task::chat;
@@ -62,6 +62,7 @@ struct Technique {
 struct Backend {
     std::string id, revision, dependency;
     Target target = Target::cpu;
+    std::optional<Count> vendor;
     Support status = Support::unknown;
     // Standard GGUF profile. Missing overhead disables the profile.
     std::optional<Bytes> host_overhead, device_overhead, shared_staging;

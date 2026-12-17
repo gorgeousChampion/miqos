@@ -54,7 +54,7 @@ struct Modules {
                                     FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         BY_HANDLE_FILE_INFORMATION info{};
         require(GetFileInformationByHandle(file.get(), &info) && !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
-            && !info.nFileSizeHigh && info.nFileSizeLow < 128 * mib && digest(file.get()) == it->hash,
+            && !info.nFileSizeHigh && info.nFileSizeLow < 1024 * mib && digest(file.get()) == it->hash,
             "Engine DLL SHA-256 mismatch or unsafe path.");
         locks.push_back(std::move(file));
         auto h = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -69,7 +69,14 @@ struct Modules {
         base = load(L"ggml-base.dll");
         registry = load(L"ggml.dll");
         cpu = load(L"ggml-cpu-haswell.dll");
-        if (j.need.luid) vk = load(L"ggml-vulkan.dll");
+        if (j.target == Target::cuda) {
+            load(L"cudart64_12.dll");
+            load(L"cublasLt64_12.dll");
+            load(L"cublas64_12.dll");
+            vk = load(L"ggml-cuda.dll");
+        } else if (j.need.luid) {
+            vk = load(L"ggml-vulkan.dll");
+        }
         llama = load(L"llama.dll");
     }
 };
@@ -125,10 +132,10 @@ struct Api : Modules {
             if (props.type != GGML_BACKEND_DEVICE_TYPE_GPU || !props.device_id) continue;
             const std::string_view id = props.device_id;
             if (!id.ends_with(":" + gpu.pci_address)) continue;
-            require(!selected, "Ambiguous Vulkan PCI address.");
+            require(!selected, "Ambiguous compute backend PCI address.");
             selected = device;
         }
-        require(selected, "Installed Vulkan backend did not confirm the selected PCI device.");
+        require(selected, "Installed compute backend did not confirm the selected PCI device.");
         return selected;
     }
 };

@@ -293,7 +293,7 @@ static void print_hardware(const HardwareProfile& profile) {
 
 static void usage() {
     std::cout << "miqos inspect <file.gguf>\n"
-                 "miqos run --engine-dir DIR --prompt TEXT [--tokens N] [planning options] <file.gguf>\n"
+                 "miqos run --engine-dir DIR --prompt TEXT [--backend cpu|vulkan|cuda] [--tokens N] [planning options] <file.gguf>\n"
                  "      Raw completion, one conversation. Task completion is for the verified Stories fixture.\n"
                  "miqos recommend [options] <file.gguf> [more files...]\n"
                  "      --task chat|math|code|summary --priority balanced|quality|speed\n"
@@ -342,6 +342,13 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
         }
         if (++i == argc) return false;
         const std::wstring_view value = argv[i];
+        if (command.run && option == L"--backend") {
+            if (value == L"cpu") command.execution.target = planning::Target::cpu;
+            else if (value == L"vulkan") command.execution.target = planning::Target::vulkan;
+            else if (value == L"cuda") command.execution.target = planning::Target::cuda;
+            else return false;
+            continue;
+        }
         if (command.run && option == L"--engine-dir") { command.execution.engine = value; continue; }
         if (command.run && option == L"--prompt") { command.execution.prompt = value; continue; }
         if (command.recommend && option == L"--task") {

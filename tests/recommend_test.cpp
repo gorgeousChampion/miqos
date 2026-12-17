@@ -237,6 +237,24 @@ void mixed_adapters() {
     CHECK(c.best().target == Target::cpu);
 }
 
+void cuda_capability() {
+    Case c;
+    c.r.require_gpu = true;
+    auto nvidia = add_gpu(c.h);
+    auto amd = add_gpu(c.h, 0x1002);
+    nvidia.target = Target::cuda;
+    amd.target = Target::cuda;
+    c.devices.push_back(amd);
+    c.none();
+    c.devices.push_back(nvidia);
+    const auto plans = c.run().plans;
+    CHECK(plans.size() == 1 && plans[0].target == Target::cuda &&
+          plans[0].key.luid == nvidia.luid && plans[0].key.gpu_layers == 4);
+    c.devices.pop_back();
+    c.r.require_gpu = false;
+    CHECK(c.best().target == Target::cpu);
+}
+
 void advanced_placement() {
     Case c;
     c.devices.push_back(add_gpu(c.h));
@@ -404,6 +422,7 @@ int main(int argc, char** argv) {
         compatibility();
         placement();
         mixed_adapters();
+        cuda_capability();
         advanced_placement();
         ordering_and_evidence();
         std::cout << "Planning checks passed\n";

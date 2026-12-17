@@ -139,6 +139,7 @@ void run_llama(Channel& c) {
     require(j.context && j.context <= 1048576 && j.tokens && j.tokens < j.context &&
             j.threads && j.threads <= 1024 && j.layers && j.layers <= 256 &&
             j.offload <= j.layers + 1 && (j.offload != 0) == j.need.luid.has_value() &&
+            (j.need.luid ? j.target == Target::vulkan || j.target == Target::cuda : j.target == Target::cpu) &&
             strnlen_s(j.prompt, std::size(j.prompt)) < std::size(j.prompt) &&
             wcsnlen_s(j.directory, std::size(j.directory)) < std::size(j.directory) &&
             !cancelled(c), "Invalid worker configuration.");

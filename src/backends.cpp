@@ -31,6 +31,14 @@ Registry default_registry() {
     vk.techniques.push_back({"Flash Attention","Q4_0",32,18,true,Support::experimental});
     vk.techniques.push_back({"quantized keys","Q8_0 keys / FP16 values",32,34,true,
                              Support::experimental,true,"qwen2"});
+    auto cuda = vk;
+    cuda.id = "llama.cpp CUDA";
+    cuda.target = Target::cuda;
+    cuda.vendor = 0x10de;
+    cuda.dependency = "b13361 CUDA 12.4 package, runtime and compatible NVIDIA driver";
+    cuda.dependency_download = 779'596'125; // package plus runtime archives
+    cuda.techniques.resize(1);
+    cuda.host_experts = false;
     cpu.techniques.push_back({"quantized keys","Q8_0 keys / FP16 values",32,34,true,Support::experimental,true});
 
     // This external engine uses pack-specific placement. Only a scoped
@@ -40,7 +48,7 @@ Registry default_registry() {
     strata.target = Target::external;
     strata.dependency = "Strata app and hardware-specific engine";
     Registry result;
-    result.backends = {cpu, vk, strata};
+    result.backends = {cpu, vk, cuda, strata};
     return result;
 }
 
