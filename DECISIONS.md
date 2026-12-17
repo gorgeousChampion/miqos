@@ -148,3 +148,15 @@ sampling work even when every block is on the device. The coefficients
 are dimensionless heuristics. The optimizer.policy regression covers
 both changes and a one-thread reservation. See benchmark 012. Revisit
 with independent workloads, hardware and objective-specific regret.
+
+## Independent reference boundaries · 6C.2
+
+Freeze the held-out workloads, manual reference pool, ordering and
+criteria in [013-plan](docs/benchmarks/013-plan.md) before measuring.
+Manual CLI runs share the worker checks and cold process boundary.
+Server and resident probes have different timing and enforcement, so
+mixing these into cold regret would reward a different lifecycle.
+Keep validation measurements outside calibration storage. Revisit
+resident regret when a production resident lifecycle is available.
+The 012 logs show equal backend predictions and the allocation tie
+break favoring Vulkan. Retain that behavior throughout evaluation.
