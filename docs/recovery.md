@@ -40,6 +40,37 @@ model instructions. They ignore hook payloads and require no API calls.
 PreCompact and Stop can be absent during abrupt termination. Keep the
 manual handoff and checkpoint before expensive work in every client.
 
+### Check delivery from the client
+
+The 6C.5 Windows session had a trusted project entry. Individual hook
+approval was unconfirmed. After more than 60 seconds and further tool
+calls, the latest file still showed Manual and an older commit. Invoking
+the handler manually wrote the expected event. This verifies only the
+script. Keep using named checkpoints until client delivery is observed.
+
+1. Open Codex CLI in the repository and enter `/hooks`. Inspect the
+   project source `.codex/hooks.json`. Review and trust each intended
+   PostToolUse, PreCompact and Stop definition and check it is enabled.
+   Changed definitions require another review. See the
+   [Codex hook trust instructions](https://developers.openai.com/codex/hooks).
+2. Start a fresh session in the same checkout. Wait over 60 seconds
+   since the last checkpoint. Ask Codex to run `git status --short`
+   and finish without manually invoking the checkpoint script.
+3. In a separate PowerShell console at the repository root, inspect
+   both snapshots. A Stop event may have moved PostToolUse into previous.
+
+```powershell
+git rev-parse HEAD
+foreach ($name in 'latest','previous') {
+    Get-Content "build/checkpoints/$name.json" -Raw |
+        ConvertFrom-Json | Select-Object captured_utc,event,commit
+}
+```
+
+Look for fresh times, matching HEAD and the event names. PreCompact
+requires a separate real compaction. A user-run simulation with
+`-Event` cannot establish any of these deliveries.
+
 ## Recovery verification
 
 Use a named snapshot and stop the first shell. In a fresh PowerShell

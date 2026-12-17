@@ -2,12 +2,12 @@
 
 Choose a local GGUF, a task, a prompt and limits you are willing to give
 Miqos. The example assumes the [verified packages](execution.md) under
-`build/` and a Release executable under `build/m6c3/Release/`. Substitute
+`build/` and a Release executable under `build/m6c5/Release/`. Substitute
 your own model and caps. Omit the GPU cap for CPU only. Installed memory
 never grants permission to use it.
 
 ```powershell
-./build/m6c3/Release/miqos.exe run --task math --ram-mib 8192 --gpu-mib 7000 --prompt "What is 12 times 13?" $model
+./build/m6c5/Release/miqos.exe run --task math --ram-mib 8192 --gpu-mib 7000 --prompt "What is 12 times 13?" $model
 ```
 
 The default is **Instant**. It checks local options and answers once.
@@ -15,7 +15,7 @@ The default is **Instant**. It checks local options and answers once.
 comparison fits. For example, add `--optimize quick --objective generation
 --seconds 15 --requests 200`. Set `--requests` to the expected number of
 identical cold requests including this one, from 1 (default) to 1,000,000.
-It never generates extra replies. One-off work can use history but skips
+It never generates extra replies. By default one-off work can use history but skips
 new trials. Repeated work requires history, so `--no-history` conflicts
 with counts above one. Estimates assume the exact inputs recur within
 the history lifetime. Do not count unrelated prompts or edits.
@@ -173,18 +173,27 @@ Prioritize incomplete saved comparisons. Quick takes up to three settings
 within 3× seed cost, Deep eight within 5×. Partial evidence can bypass
 these ratios. An already complete three-sample pair needs no new work.
 
-Let n be the request horizon and R the incumbent's relevant time (decode
-intervals together, prompt, first, or total for other objectives). Use the
-smaller of predicted and observed R. Allow up to 0.25 n R for exploration,
-reduced to 0.10 n R after a verified comparison. These are uncertain
-opportunity allowances. They do not promise savings. A new pair requires
-three isolated trials per arm. Subtract compatible samples, charge the
-slowest observed total per trial when available, and include any extra
-exploratory trial. Before each launch keep room for the cheapest remaining
-comparison within the opportunity allowance, time remaining and worker
-ceiling. The absolute supervisor deadline still applies. Recheck the cost
-of unfinished work after each measurement. Earlier spending is sunk.
-Skip creation and full-weight hashing on an uneconomic empty-history miss.
+Let n include the current request. R is the smaller of forecast and
+observed relevant time (all decode intervals for generation, prompt for
+prefill, first for responsiveness to the first token, total otherwise).
+The measured spread d is the range divided by the upper middle cost of
+the incumbent's available observations, or zero without measurements.
+Use a speculative allowance f = max(0, 0.10 − d), reduced to
+max(0, 0.05 − d) after a verified comparison. These are conservative
+planning assumptions, not calibrated probabilities. For lookup time L,
+estimated recoverable time is (n − 1) max(0, f R − L). An initial screen
+uses L = 0 to skip unnecessary new stores. Recheck with measured
+lookup and restore time before launching any trials.
+
+Each comparison needs three isolated observations per configuration.
+Subtract strict compatible samples. Charge the larger of forecast trial
+time, slowest observed total and any cost-only floor. Include extra
+exploration and elapsed optimization time. Require that the cheapest
+remaining complete comparison fits the allowance, remaining deadline
+and worker ceiling. Recheck after each measurement. An explicit
+`--optimize deep --force-calibration` waives only the payback gate,
+even for one request. It requires persistence. Unavailable storage,
+deadlines, safety checks and early stopping still apply.
 
 After one sample keep the seed and the fastest one or two compatible
 challengers. Stop after two rounds if no challenger beats the current
@@ -206,13 +215,11 @@ pairwise overlapping limit ranges and the same thermal class (below
 A wider band would confound throttling with performance differences.
 Use `--nvml` for optional NVIDIA telemetry. Estimates still work without it.
 
-Compare three samples per configuration using median cost m and spread
-(max−min)/m. Switch when the worst challenger beats the incumbent's best
-by more than 5%, or its median improves by more than 5% and both spreads
-with challenger spread at most 20%. For a memory tie-break require
-overlapping ranges, medians within 2%, both spreads at most 10%, challenger
-spread at most two points higher, and cost within 5% of the seed.
-Efficiency directly optimizes memory-time. Wide spread lowers confidence.
+Compare three samples per configuration using the selected objective.
+Switch only if the worst challenger observation costs less than 95% of
+the best incumbent observation. Keep the incumbent on overlap or ties.
+Efficiency directly optimizes memory-time. Reuse of a partial set
+supports resuming work but cannot by itself select a challenger.
 
 The default cache is `%LOCALAPPDATA%/Miqos/calibration`. Change it with
 `--history DIR` or disable it with `--no-history`. Repeat the command to
@@ -223,10 +230,29 @@ SHA-256, executable digest, engine build, configuration, limits, CPU,
 adapter and driver identity, power and temperature conditions. A matching
 bucket can require hashing the whole model even in Instant. A miss skips
 this scan except where fixture policy requires model verification. If
-protection fails, stop spending on repeated work. Version 2 records add
-prompt, load and startup timings. Old protected records are preserved
+protection fails, stop spending on repeated work. Version 3 adds initial
+GPU limit and temperature to protected trial timings. Older records stay
 in their original namespace. The exploratory
 6B.2 probe files use different timings and cannot qualify as this cache.
+
+Version 3 routes lookups by short SHA-256 prefixes for host, workload
+and model/build. Full hashes are bound inside the protected records.
+Exact host matching includes AC state and CPU max/limit clocks. GPU
+limits and temperature are checked per record. Require a valid capture
+and current ±5% limit fit, known driver and temperature, start temperature
+change ≤5 °C and no change of thermal class. Up to 10 °C in the same
+class with measured limits inside ±15% of the current limit can only
+increase the trial time forecast. Such records cannot vote or reduce
+the sample count. Reject larger drift. Graphics clock extrema describe
+the trial, since idle clocks do not predict clocks under load.
+
+With `--details`, `History lookup` identifies the failing lookup stage.
+`bound` means the identity was computed. Per-slot results distinguish
+accepted samples, cost-only drift, incompatible conditions, corrupt or
+expired records and compatible peaks that do not fit. A missing
+candidate record can also mean no matching backend, build or settings.
+`reused` counts strict records, not conclusive comparisons. See
+[016](benchmarks/016-reliability.md) for operating examples.
 
 Recheck live resources for every launch. Observations can raise modeled
 high-water requirements. They never authorize memory. A failed or stale

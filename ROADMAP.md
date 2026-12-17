@@ -12,8 +12,9 @@ selection and local history. 6C.2 measured independent regret and verified
 the automatic 3500 MiB case. 6C.3 separated cold and resident estimates,
 diversified candidates and bounded calibration by expected reuse.
 6C.4 completed [held-out validation](docs/benchmarks/015-heldout.md).
-No mode met its throughput target across all scheduled cases. Address
-repeatability and calibration value before proceeding to 6D.
+6C.5 verified [targeted corrections](docs/benchmarks/016-reliability.md)
+and cross-process GPU record reuse. GPU ranking under fluctuating power
+and request-level cost recovery remain unproven. Stop before 6D.
 
 ## Repository audit, 16 December 2026
 
@@ -82,6 +83,7 @@ for the selection rules, safety boundaries and resource targets.
 | 6C.2 Independent evaluation | Complete on the Windows test laptop | [Frozen protocol](docs/benchmarks/013-plan.md) and [013](docs/benchmarks/013-validation.md) cover cold regret, calibration cost, resident comparisons and the automatic capped case. No matched win over default Ollama established |
 | 6C.3 Workload-aware correction and adaptive calibration | Implemented and development tested | [Stage costs and trial policy](docs/optimizer.md), [014](docs/benchmarks/014-adaptive.md). Benchmark 013 is now development data |
 | 6C.4 Independent evaluation | Completed, targets missed | [015](docs/benchmarks/015-heldout.md) covers cold regret, resident comparisons, capped placement and calibration cost on fresh prompts |
+| 6C.5 Optimizer reliability and calibration economics | Implemented and smoke tested | [016](docs/benchmarks/016-reliability.md) covers history gates, incumbent protection, calibration admission and standalone suites |
 | 7. GUI and release | Provide a simple task-first interface, package separately from engines and models, document installation and licensing | Clean Windows 11 install and removal, end-to-end smoke tests, startup, idle CPU/RAM, unloaded VRAM and package size |
 
 Across steps 2–6, add vendor-specific probes only where they resolve an

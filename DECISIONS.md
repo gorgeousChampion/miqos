@@ -268,3 +268,15 @@ more than 5% on the requested objective. Keep an explicit Deep payback
 override for deliberate experiments. Deadlines, safety, diminishing
 returns and the evidence standard still apply. Revisit these assumptions
 with paired measurements on new workloads. See optimizer.policy.
+
+## Standalone evidence, 6C.5
+
+Use the existing Windows runner lock, process monitor, AC and RAM
+screens, manifest binding and per-launch sealing. A PowerShell front end
+selects small suites. Independent stores per round isolate comparisons.
+Keep failed or inconclusive launches closed. Interruptions retain a
+separate record and resume with a new log. The [016 smoke](docs/benchmarks/016-reliability.md)
+verified partial and no-op resume, real GPU hits and an operating-point
+rejection. A hit alone does not demonstrate a ranking benefit. Keep
+calibration separate from independent evaluation. Revisit the suite
+protocol if the CLI, hardware coverage or measurement lifecycle changes.
