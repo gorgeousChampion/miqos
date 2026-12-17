@@ -47,6 +47,7 @@ if(BUILD_TESTING)
     # Real integration tests are opt-in and never download assets.
     set(MIQOS_STORIES "" CACHE FILEPATH "Local pinned Stories GGUF for CPU integration tests")
     if(MIQOS_LLAMA AND EXISTS "${MIQOS_LLAMA_DIR}/sdk")
+        target_compile_definitions(execution_test PRIVATE MIQOS_TEST_HISTORY)
         # Compile a separate instrumented executable. Probe options and
         # resident request handling never enter the production binary.
         add_executable(calibration_probe benchmarks/probe.hpp src/main.cpp src/inspect_cli.cpp

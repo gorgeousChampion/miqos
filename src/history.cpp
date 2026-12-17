@@ -96,7 +96,7 @@ History open_history(const Options& o, const HardwareProfile& hw, const Request&
           << sha256({reinterpret_cast<const char*>(o.prompt.data()), o.prompt.size()*sizeof(wchar_t)});
     // Check the bucket first so an ordinary Instant miss never scans model weights.
     const auto bucket = root / sha256(input.str());
-    if (instant && !fs::is_directory(bucket, ec)) return {};
+    if (instant && (!fs::is_directory(bucket, ec) || fs::is_empty(bucket, ec) || ec)) return {};
     wchar_t exe[32768]{};
     const auto n = GetModuleFileNameW(nullptr, exe, 32768);
     if (!n || n >= 32768) return {};

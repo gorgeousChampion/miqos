@@ -1,4 +1,7 @@
 #include "session.hpp"
+#ifdef MIQOS_TEST_HISTORY
+#include "tuning.hpp"
+#endif
 #include "planning_fixture.hpp"
 
 #include <iostream>
@@ -87,8 +90,23 @@ void identity() {
     CHECK(rejected());
     hw.gpu.adapters.front().pci_address = "01:00.0";
     auto id = identify(hw, need);
+#ifdef MIQOS_TEST_HISTORY
+    const auto key = operating_identity(hw);
+    auto changed = hw;
+    changed.gpu.adapters.front().driver_version = 123;
+    CHECK(operating_identity(changed) != key);
+    changed = hw;
+    changed.gpu.adapters.front().telemetry.enforced_mw = 55000;
+    CHECK(operating_identity(changed) != key);
+    changed = hw;
+    changed.ac_power = false;
+    CHECK(operating_identity(changed) != key);
+#endif
     hw.ram.available_bytes = 0;
     hw.gpu.adapters.front().memory = {};
+#ifdef MIQOS_TEST_HISTORY
+    CHECK(operating_identity(hw) == key);
+#endif
     CHECK(id == identify(hw, need));
     CHECK(!budget_resources(hw, request().limits).fits(need));
     hw.gpu.adapters.front().device_id++;

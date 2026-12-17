@@ -60,6 +60,12 @@ void generation() {
     f.proof.push_back(add_gpu(f.hw));
     auto gpu = f.space();
     CHECK(!gpu.candidates.empty());
+    // Full offload still needs submission and sampling on the host.
+    const auto& seed = gpu.candidates.front().plan.key;
+    CHECK(seed.gpu_layers == seed.layers && seed.threads > 1);
+    f.r.reserve_cores = f.hw.cpu.physical_cores - 1;
+    CHECK(f.space().candidates.front().plan.key.threads == 1);
+    f.r.reserve_cores = 0;
     for (const auto& c : gpu.candidates) CHECK(c.plan.target == Target::vulkan);
     f.r.max_gpu_blocks = 2;
     auto partial = f.space();
@@ -121,6 +127,8 @@ void search_policy() {
     for (auto& c : space.candidates) c.samples.assign(3, sample(100));
     space.candidates[1].samples = {sample(30),sample(40),sample(200)};
     CHECK(search(space, Mode::instant, {}).selected != 1);
+    space.candidates[1].samples = {sample(30),sample(40),sample(69)};
+    CHECK(search(space, Mode::instant, {}).selected == 1);
     CHECK(regret(Goal::generation, 90, 100) == 10 && regret(Goal::latency, 110, 100) == 10);
     CHECK(cost(space.candidates[0], sample(10), Goal::first) == 10);
     CHECK(cost(space.candidates[0], sample(10), Goal::responsive) > 20);

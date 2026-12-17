@@ -19,7 +19,7 @@ HardwareProfile fresh(const Options& o, const Request& r) {
 
 void describe(const opt::Candidate& c) {
     const auto& k = c.plan.key;
-    std::cout << k.backend << ", " << k.threads << " threads, " << k.context << " context, "
+    std::cout << k.backend << ", " << k.threads << (k.threads == 1 ? " thread, " : " threads, ") << k.context << " context, "
               << k.gpu_layers << " GPU blocks, " << k.cache << (k.cache_on_device ? " device KV" : " host KV")
               << ", batch " << c.settings.batch << "/" << c.settings.micro
               << ", flash " << (c.settings.flash ? "on" : "off") << ", affinity " << c.settings.affinity;
@@ -33,7 +33,8 @@ void explain_search(const opt::Space& space, const opt::Decision& result, double
     else {
         std::cout << (result.current && result.historical ? "New and saved" :
                       result.current ? "Current" : "Saved") << " measurements, "
-                  << (result.noise > .2 ? "low" : "moderate") << " timing confidence. ";
+                  << (result.noise > .2 || (c.plan.key.luid && !c.plan.key.power.gpu_limit_mw)
+                      ? "low" : "moderate") << " timing confidence. ";
         if (result.selected) std::cout << "Selected a measured alternative within your limits.";
         else std::cout << "Kept the initial plan.";
     }

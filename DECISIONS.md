@@ -131,3 +131,20 @@ Never restore commands, flags, code, authorizations or memory availability.
 If protected storage is unavailable, continue in memory. The Windows
 sandbox refused protection in the pilot. A normal account persisted all
 seven Quick rows and Deep reused them. Avoid a plaintext fallback.
+
+## Spread and GPU host work · 6C.1 refinement
+
+Amends the noise gate in [automatic selection](#automatic-selection--6c1--17-december-2026).
+The first Stories run showed three unpinned eight-thread decode times
+of 4.28–7.45 ms versus 12.77–22.60 ms on the incumbent. Relative range
+alone rejected even this separated result. Accept a challenger when all
+three costs beat the incumbent's best by more than 5%, while retaining
+the low-confidence label for high spread. Keep the conservative median
+and resource tie rules otherwise. No change to comparability requirements.
+
+Full GPU placement previously set host work to zero, making a single
+thread the inevitable speed estimate. Include host submission and
+sampling work even when every block is on the device. The coefficients
+are dimensionless heuristics. The optimizer.policy regression covers
+both changes and a one-thread reservation. See benchmark 012. Revisit
+with independent workloads, hardware and objective-specific regret.

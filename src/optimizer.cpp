@@ -46,8 +46,11 @@ double predict(const HardwareProfile& h, const Plan& p, Work w, Goal goal) {
     // Account for host attention and crossings, even with all weights offloaded.
     const double split = k.luid && (!k.cache_on_device || fraction < 1) ? .04 : 0;
     const double attention = k.luid && !k.cache_on_device ? .08 : 0;
-    const double decode = (1 - fraction) / host + fraction / device + split + attention + .001 * k.threads;
-    const double startup = k.luid ? 2. : .5;
+    // Even full offload requires host submission, staging and sampling.
+    // Without that term one thread always wins every full GPU prior.
+    const double decode = (1 - fraction + .02 * fraction) / host + fraction / device
+                        + split + attention + .001 * k.threads;
+    const double startup = k.luid ? 2. + 1. / host : .5;
     const double first = startup + decode * (1 + w.prompt_bytes / 16.);
     return combine(goal, p, decode, first, first + decode * (w.tokens - 1));
 }
@@ -214,14 +217,14 @@ bool acceptable(const Candidate& c, const Sample& s, Count tokens) {
 }
 
 namespace {
-struct Estimate { double median{}, spread{}; };
+struct Estimate { double median{}, spread{}, low{}, high{}; };
 Estimate estimate(const Candidate& c, Goal goal) {
     std::vector<double> scores;
     for (const auto& sample : c.samples) scores.push_back(cost(c, sample, goal));
     std::sort(scores.begin(), scores.end());
     if (scores.empty()) return {};
     const double center = scores[scores.size()/2];
-    return {center, (scores.back() - scores.front()) / center};
+    return {center, (scores.back() - scores.front()) / center, scores.front(), scores.back()};
 }
 
 bool comparable(const Sample& a, const Sample& b) {
@@ -256,7 +259,10 @@ Decision search(Space& space, Mode mode, const Control& control) {
             if (a.median < estimate(list[best], space.goal).median) best = i;
             const double noise = std::max({.05, a.spread, b.spread});
             const bool tie = std::abs(a.median / b.median - 1) <= .05;
-            if ((a.median < b.median * (1 - noise) && a.spread <= .20) ||
+            // Even widely varying costs can give a consistent ordering
+            // when the worst challenger beats the best incumbent.
+            if (a.high < .95 * b.low ||
+                (a.median < b.median * (1 - noise) && a.spread <= .20) ||
                 (tie && a.median <= initial.median * 1.05 && a.spread <= .10 && a.spread <= b.spread + .02 &&
                  resource(list[i].plan) < resource(list[winner].plan))) winner = i;
         }
