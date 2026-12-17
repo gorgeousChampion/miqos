@@ -5,7 +5,8 @@ x64. [Offline recommendations](docs/recommendations.md) combine the
 [resource limits](docs/memory.md) with [GGUF inspection](docs/gguf.md).
 All shipped plans are experimental. First live memory queries can exceed
 one second. [Controlled inference](docs/execution.md) has single-sequence
-CPU and discrete Vulkan coverage. Automatic tuning awaits Milestone 6.
+CPU, discrete Vulkan and NVIDIA CUDA coverage. The competitive matrix
+is complete. Automatic tuning awaits Milestone 6B.
 
 ## Repository audit, 16 December 2026
 
@@ -67,7 +68,7 @@ for the selection rules, safety boundaries and resource targets.
 | 3. GGUF inventory | Inspect local GGUF metadata, tensor sizes and context. Estimate dense FP16 KV storage | [Benchmark 005](docs/benchmarks/005-gguf.md) covers malformed files, mixed quantization and a sparse 1 GiB payload. [Validation 006](docs/benchmarks/006-real-gguf.md) checks independent Qwen and Llama files |
 | 4. Offline recommendations | Combine task and quality metadata with budgets, engine capabilities and weight, buffer and KV estimates | [Benchmark 007](docs/benchmarks/007-planning.md) records 18 checks in both builds, full and partial Qwen plans, planning overhead and remaining limitations. MoE, AMD and external competition have synthetic coverage |
 | 5. llama.cpp execution | Run verified b13361 in a bounded worker and record power-aware results | [Benchmark 008](docs/benchmarks/008-execution.md) covers CPU Stories, full and partial offload on both models, predicted and observed memory and a fixed llama.cpp reference. Release and Debug each passed 22 tests |
-| 6A. CUDA and competitive baselines | Integrate CUDA and compare direct llama.cpp, isolated Ollama and Miqos on equivalent workloads | [Benchmark 009](docs/benchmarks/009-competitive.md) defines the resumable matrix and matching rules |
+| 6A. CUDA and competitive baselines | Integrate CUDA and compare direct llama.cpp, isolated Ollama and Miqos | [Benchmark 009](docs/benchmarks/009-competitive.md) records 156 attempts, matched and unmatched settings, and the CUDA partial memory limitation |
 | 6B. Calibration and alternatives | Run bounded trials and cache results by hardware, driver, model, workload and engine version | Repeated matched trials, invalidation tests, pressure rollback and task quality checks. Publish gains or retain the baseline |
 | 7. GUI and release | Provide a simple task-first interface, package separately from engines and models, document installation and licensing | Clean Windows 11 install and removal, end-to-end smoke tests, startup, idle CPU/RAM, unloaded VRAM and package size |
 

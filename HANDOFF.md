@@ -2,67 +2,69 @@
 
 ## Current state
 
-Milestone 5, controlled llama.cpp execution, is implemented and locally
-verified. Milestone 6 awaits a separate request. Implementation commits
-are `ab3c35d` (telemetry), `21aaed9` (recovery), and `285306c` (execution).
-The documentation commit containing this handoff follows them. The
-current HEAD and status are in `build/checkpoints/latest.json`. The
-owner's pre-existing `.gitignore` edit and ignored NVML header are local.
+Milestone 6A is complete. CUDA integration is at `9b5a810`, the benchmark
+runner at `225e965` and the measured teardown revision at `cca28f2`.
+The [benchmark report](docs/benchmarks/009-competitive.md) and this handoff
+close the milestone. Current HEAD and outstanding paths are in
+`build/checkpoints/latest.json`. The owner's `.gitignore` edit remains
+local. Begin automatic tuning only under a new authorized milestone.
 
-## Completed and verified
+## Verified evidence
 
-- Recovery drill passed on 17 December 2026. A fresh PowerShell process
-  recovered the next action and the 35-run CSV. It verified PostToolUse
-  throttling, PreCompact and Stop commands from a subdirectory. Live event
-  delivery still depends on client hook trust.
-- Pinned the official b13361 Windows x64 Vulkan package and matching C headers.
-  The optional worker verifies each DLL against a pinned SHA-256, loads
-  explicit dependencies, and uses a locked model handle. It checks fresh
-  process-specific budgets, streams tokens, and supports cancellation.
-- Windows and optional NVML probes record power and thermal state when
-  available. Calibration keys distinguish platform, AC state and power limits.
-- Release and Debug each passed 22 tests, including real CPU Stories
-  generation and tampered DLL rejection. The separate offline Release build
-  passed 20 tests. Rechecked on 17 December without rebuilding. See the
-  `20261217-104102-*.log` reports under `build/m5/evidence/`.
-- Existing `build/m5/inference.csv` has 35 runs including five warm-ups.
-  On this host Qwen generated at 38.10 tok/s with full offload and 12.76
-  tok/s with partial offload as median results. CPU Stories and Qwen partial
-  were faster with the fixed eight-thread reference than with 23 threads.
-  The CSV includes timings, memory and power samples. Preserve it. See
-  [benchmark 008](docs/benchmarks/008-execution.md) for measurements and
-  [controlled inference](docs/execution.md) for operational details.
+- The approved official b13361 CUDA 12.4 package and runtime matched their
+  published SHA-256 digests. They are under `build/engine-b13361-cuda`.
+  The separate worker verified the explicit DLLs and PCI identity of the
+  RTX 4060 Laptop GPU. CPU and Vulkan use the existing paths.
+- Release and Debug each passed 22 checks. CUDA vendor filtering and
+  CPU fallback have regression coverage. Build with the Visual Studio
+  bundled CMake and the existing verified SDK and Stories file.
+- All 156 benchmark attempts are saved in `build/m6a/matrix/trials/`.
+  `summary.json` contains statistics. The 144 successful runs produced
+  256 tokens including warm-ups. Controlled prompts evaluated 46 and
+  1931 tokens. Default Ollama used 74 and 1959 because of its template.
+  Pilot logs remain under `build/m6a/smoke{1,2,3}/trials/`.
+- Miqos full CUDA produced 46.85 and 47.20 tok/s median on short and long
+  prompts. Direct full CUDA had lower application latency at 10.63 and
+  12.57 s, versus 12.70 and 13.87 s for Miqos. The original
+  `build/m5/inference.csv` retains its verified SHA-256.
 
-## Build commands
-
-Run from the repo root. Use the Visual Studio bundled CMake on PATH as
-described in AGENTS.md. Engine and test model already exist locally.
+## Reproduce or resume
 
 ```powershell
-cmake -S . -B build/m5 -G "Visual Studio 17 2022" -A x64 -DMIQOS_STORIES:FILEPATH="$PWD/build/stories15M-q4_0.gguf"
-cmake --build build/m5 --config Release --parallel
-ctest --test-dir build/m5 -C Release --output-on-failure --no-tests=error
-cmake --build build/m5 --config Debug --parallel
-ctest --test-dir build/m5 -C Debug --output-on-failure --no-tests=error
+cmake -S . -B build/m6a -G "Visual Studio 17 2022" -A x64 -DMIQOS_STORIES:FILEPATH="$PWD/build/stories15M-q4_0.gguf"
+cmake --build build/m6a --config Release --parallel
+ctest --test-dir build/m6a -C Release --output-on-failure --no-tests=error
+cmake --build build/m6a --config Debug --parallel
+ctest --test-dir build/m6a -C Debug --output-on-failure --no-tests=error
+
+$model = "$HOME\.ollama\models\blobs\sha256-7e03cee8c65b9ebf9ca14ddb010aca27b6b18e6c70f2779e94e7451d9529c091"
+$ollama = (Get-Command ollama).Source
+python -B benchmarks/competitive.py --model $model --ollama $ollama --out build/m6a/matrix
 ```
 
-## Constraints and failures
+The same output folder skips recorded attempts. Use a fresh folder for
+new measurements. Do not delete or rewrite the original artifacts.
 
-The first full Qwen load failed because the original job limit treated WDDM
-backing commit as resident RAM. The revised worker separately bounds
-resident RAM, private commit and GPU segments. Debug initially crashed
-when a Debug CRT stream was passed to the release DLL. The worker now
-creates and closes that stream through the release UCRT. The final
-integration tests passed with both fixes.
+## Limits and recovery notes
 
-Execution is experimental and supports one raw completion at a time.
-The validated GPU runs use one discrete NVIDIA adapter. Integrated GPU
-execution, MoE, battery testing, long thermal trials and a Qwen CPU run
-above the live RAM allowance remain outside the measured cases.
+- All 12 Miqos CUDA partial attempts stopped under the 3500 MiB cap after
+  about 1454–1458 MiB of non-local usage was sampled. Direct CUDA logged
+  a 1378.12 MiB CUDA_Host model buffer for the placement. CUDA's pinned
+  host footprint needs its own estimate before partial planning can be
+  promoted. The user cap and runtime guard stayed in force.
+- The Ollama pilot's hard link was denied. A verified private GGUF copy
+  and the `manifests-v2` path worked. b13361 uses `--load-mode none`
+  for the direct server. `--no-mmap` was rejected.
+- A teardown race stopped the original matrix at 11 attempts. A bounded
+  idle wait let it resume without repeating them. Completed matrices
+  bypass device probes on subsequent resume.
+- Fresh-process benchmark differences include runner build, startup,
+  Flash Attention and thread policy. Warm server behavior remains
+  unverified. Some NVIDIA samples near 590 W are unreliable and were
+  kept in raw data.
 
 ## Next action
 
-No outstanding Milestone 5 acceptance work. The original automatic Git
-approval review hit its usage limit. It succeeded on resumption and the
-verified changes were committed. Follow the next authorized scope and
-carry forward the experimental execution limits recorded above.
+The Milestone 6A acceptance work is complete. Preserve both benchmark
+sets. The next separately authorized scope can address CUDA's non-local
+memory estimation and use the measured baselines for calibration.

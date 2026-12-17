@@ -36,7 +36,10 @@ OUTPUT = 256
 # The first revision exited immediately on a transient child after Ollama
 # teardown. The grace period below runs between trials. Earlier records
 # retain their original protocol SHA and remain comparable.
-TEARDOWN_PREDECESSOR = "5f50e170b85576125edb8169c856371afc5711580f95afe3f80e039cfd6cb24b"
+COMPATIBLE_PREDECESSORS = {
+    "5f50e170b85576125edb8169c856371afc5711580f95afe3f80e039cfd6cb24b",
+    "9abe3ad47cb5b4133fe995f0572adeae33f15d06538f51ccde516e20a58c4b6f",
+}
 # No personal prompt data. ASCII also keeps Windows command-line encoding simple.
 QUESTION = ("Explain how to derive the sum of all integers from 1 to 100. "
             "Then prove the general formula for 1 through n, give two worked "
@@ -550,6 +553,13 @@ def main():
     trials.mkdir(exist_ok=True)
     selected = options.case or list(CASES)
     workloads = options.workload or list(PROMPTS)
+    if all((trials / f"{round_number:02d}-{workload}-{case}.json").exists()
+           for round_number in range(options.repeats + 1)
+           for workload in workloads for case in selected):
+        summarize(options.out)
+        run_lock.close()
+        print("All requested trials are already recorded.")
+        return
     inputs = {"protocol_sha256": sha(pathlib.Path(__file__)), "model_sha256": MODEL_SHA,
                "executables": {}, "direct": {}, "platform": sys.getwindowsversion().build,
                "gpu": subprocess.run(
@@ -572,7 +582,8 @@ def main():
             inputs["direct"][engine] = digests
             listing = subprocess.run([str(exe), "--list-devices"], cwd=exe.parent, env=environment(),
                                      text=True, capture_output=True, timeout=30, check=True)
-            (options.out / f"{engine}-devices.log").write_text(listing.stdout + listing.stderr, encoding="utf-8")
+            (options.out / f"{engine}-devices-{time.time_ns()}.log").write_text(
+                listing.stdout + listing.stderr, encoding="utf-8")
             device = re.findall(r"^\s*(\w+\d+):.*NVIDIA", listing.stdout + listing.stderr, re.MULTILINE)
             if len(device) != 1:
                 raise ValueError(f"Cannot identify the single NVIDIA {engine} device")
@@ -586,12 +597,13 @@ def main():
     if config.exists():
         saved = json.loads(config.read_text())
         if saved != inputs:
-            equivalent = inputs | {"protocol_sha256": TEARDOWN_PREDECESSOR}
-            if saved != equivalent:
+            predecessor = saved.get("protocol_sha256")
+            equivalent = inputs | {"protocol_sha256": predecessor}
+            if predecessor not in COMPATIBLE_PREDECESSORS or saved != equivalent:
                 raise ValueError("Benchmark inputs changed. Use a different output directory.")
             revision = options.out / "protocol-teardown.json"
             if not revision.exists():
-                save(revision, {"predecessor": TEARDOWN_PREDECESSOR,
+                save(revision, {"predecessor": predecessor,
                                 "protocol_sha256": inputs["protocol_sha256"],
                                 "change": "Allow transient process teardown between trials."})
     if not config.exists():
