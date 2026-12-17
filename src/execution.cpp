@@ -282,6 +282,9 @@ int serve(std::wstring_view value, void (*adapter)(Channel&)) {
 #endif
         adapter(c);
 #ifdef MIQOS_PROBE
+        DWORD_PTR system{};
+        check(GetProcessAffinityMask(GetCurrentProcess(), &c.trace.affinity, &system) &&
+              (!mask || mask == c.trace.affinity), "Worker affinity changed.");
         c.trace.end = probe::now();
 #endif
         c.complete = true;

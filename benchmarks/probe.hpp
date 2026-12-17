@@ -13,7 +13,7 @@ inline const double start = now();
 
 struct Options {
     unsigned batch = 128, micro = 128;
-    bool flash{};
+    bool flash{}, idle{};
     DWORD_PTR mask{};
     char warm[2][8193]{};
     double parent_profile{}, inspect{}, planning{}, launch{};
@@ -35,6 +35,8 @@ inline double cpu_ms() {
 struct Trace {
     double entry{}, verify{}, modules{}, identity{}, init{}, refresh{}, guard{}, load_start{}, cleanup{}, end{};
     Timing requests[3]{};
+    int tokens[3][2048]{};
+    DWORD_PTR affinity{};
     char placement[4096]{};
     volatile LONG completed{};
 };
@@ -58,6 +60,7 @@ inline void configure(Options& o, bool cuda) {
     if (!o.micro || o.micro > o.batch || o.batch > 128 || (o.flash && !cuda))
         throw std::runtime_error("Probe outside measured workspace envelope.");
     o.mask = number("MIQOS_MASK", 0);
+    o.idle = number("MIQOS_IDLE", 0) == 1;
     if (GetEnvironmentVariableA("MIQOS_SECOND", o.warm[0], 8193) >= 8193 ||
         GetEnvironmentVariableA("MIQOS_THIRD", o.warm[1], 8193) >= 8193)
         throw std::runtime_error("Oversized warm prompt.");
@@ -76,13 +79,18 @@ inline void publish(Trace& t, LONG& reported) {
 }
 
 inline void report(const Trace& t, const Options& o) {
+    for (LONG i = 0; i < t.completed && i < 3; ++i) {
+        std::fprintf(stderr, "\nTOKENS %ld", i);
+        for (unsigned n = 0; n < t.requests[i].output && n < 2048; ++n)
+            std::fprintf(stderr, " %d", t.tokens[i][n]);
+    }
     std::fprintf(stderr, "\n%.4095s", t.placement);
     std::fprintf(stderr, "\nTRACE parent_ms=%.3f inspect_ms=%.3f plan_ms=%.3f spawn_ms=%.3f "
                  "hash_ms=%.3f modules_ms=%.3f identity_ms=%.3f init_ms=%.3f fresh_ms=%.3f guard_ms=%.3f "
-                 "before_load_ms=%.3f teardown_ms=%.3f exit_ms=%.3f batch=%u micro=%u flash=%u mask=%llu\n",
+                 "before_load_ms=%.3f teardown_ms=%.3f exit_ms=%.3f batch=%u micro=%u flash=%u mask=%llu affinity=%llu\n",
                  o.parent_profile, o.inspect, o.planning, t.entry - o.launch,
                  t.verify, t.modules, t.identity, t.init, t.refresh, t.guard, t.load_start - start,
                  t.end - t.cleanup, now() - t.end, o.batch, o.micro, unsigned(o.flash),
-                 static_cast<unsigned long long>(o.mask));
+                 static_cast<unsigned long long>(o.mask), static_cast<unsigned long long>(t.affinity));
 }
 } // namespace miqos::execution::probe

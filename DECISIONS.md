@@ -71,3 +71,24 @@ absorbed most of that delay. Overlapping another discovery with verification
 did not consistently help. See the baseline, hash, identity, overlap and
 nvml runs under build/m6b2 and execution.isolation. Revisit the residual
 initialization cost with driver-level timing evidence.
+
+## Calibration evidence · 6B.2
+
+Keep one bounded session per trial and clear KV before each resident
+request. Use explicit GPU and RAM caps. The screen uses 5000 MiB for
+an intermediate split. Keep 3500 MiB as a separate, longer two-run test
+with 23 threads on this host. Its preliminary 5300 MiB available RAM
+screen leaves about 517 MiB above the parent estimate for worker startup.
+Defer before dispatch under pressure. Retain actual failures and stop
+instead of launching the next candidate. Revisit screens with evidence
+on other hosts. They cannot grant memory or replace the execution guard.
+
+Version 2 groups by protocol, case and observed conditions. Separate
+power limits even on the same AC laptop. The nine Qwen screen trials all
+matched token IDs but showed different power envelopes. Matching a short
+prefix cannot establish task quality. The longer capped and full CUDA
+answers diverged after 134 tokens despite reaching the same sum. Reject
+mismatched output from adaptive comparisons. Do not promote exploratory
+results to the optimizer. A future importer needs repeated comparable
+samples, quality evidence and a fresh resource check. Trial checksums
+detect accidental changes only and never authorize DLL or model trust.

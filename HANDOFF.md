@@ -1,24 +1,20 @@
 ﻿# Miqos handoff
 
-## Milestone 6B.2 in progress, stop before 6C
+6B.2, 17 December 2026. Stop before 6C. Starting HEAD 9a1a12c,
+runtime 09a2db8. Preserve the unrelated .gitignore change, build/m6a,
+build/m6b and all build/m6b2 evidence. Read DECISIONS.md and benchmark
+010. No downloads or system changes.
 
-Started at 9a1a12c with matching checkpoint and only the owner's unrelated
-.gitignore edit. Keep all prior evidence including build/m6a and build/m6b.
-Read benchmark 010 and DECISIONS.md. No downloads. Use build/m6b2 for new
-work. Initial available RAM 4239 MiB, below the 4783 MiB plus worker
-headroom needed for capped Qwen. Defer until sufficient. No other engines.
-Next measure the existing 6B.1 probe with calibrate.py --mode profile,
-then optimize locked SHA-256 and duplicate discovery. Complete the bounded
-screen, resident idle and release checks, regression tests and benchmark 011.
+Release and Debug 24/24 each. Keep verified-*-last.log and the
+earlier runtime-last.log. New evidence under build/m6b2 includes baseline,
+hash, identity, overlap and nvml (3 runs each), pilot.log, screen (9 GPU
+successes, unchanged first trial after resume, four CPU cases deferred),
+cores (12 pinned Stories fixture successes), ollama-idle and miqos-idle
+(3 requests each), cap-deferred.json and cap (two successful 3500 MiB
+runs at 5327/5479 MiB free, 16/29 CUDA, host KV, 46 in, 256 out).
+All 18 screen requests matched token IDs. Long-form cap wording changed
+versus full offload but both gave 5050.
 
-Release configured with pinned b13361 SDK. Baseline 3/3 valid in build/m6b2/baseline, SHA 1114-1544 ms, identity 532-586 ms. Next build and profile the parallel CUDA verification change in hash/.
-
-Hash 3/3, median 722 ms vs 1289. Next test parent identity reuse with fresh pre-load match and refreshed retry in identity/.
-
-Parent PCI reuse confirmed, but median init increased from 140 to 643 ms. Next test overlapping Windows adapter lookup with verification in overlap/. Keep fresh guard.
-
-Windows-only overlap 3/3, still 630-745 ms backend init. Next compare with requested NVML overlap in nvml/.
-
-NVML overlap also moved cost to init. Removed extra lookup. Keep identity version. Added identity and equal-size tamper tests. Next Release build and execution regressions.
-
-Release runtime 4/4 execution checks. Next run one isolated controlled Ollama session with three idle windows in ollama-idle/. Existing 010 timings remain separate. Finish benchmark-only Miqos instrumentation and calibration.
+All 24 Miqos trial records revalidated against logs, probe and scripts.
+No benchmark engines running. Next write benchmark 011, update ROADMAP
+and docs, then prepare final handoff.

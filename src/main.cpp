@@ -9,6 +9,16 @@
 #include <iomanip>
 #include <exception>
 #include <cstdlib>
+#ifdef MIQOS_PROBE
+#include "session.hpp"
+
+static void idle_window(const char* phase) {
+    if (miqos::execution::probe::number("MIQOS_IDLE", 0) == 1) {
+        std::cerr << "\nIDLE " << phase << std::endl;
+        Sleep(5000);
+    }
+}
+#endif
 
 static const char* architecture_name(
     CpuArchitecture architecture
@@ -492,6 +502,9 @@ int wmain(int argc, wchar_t** argv) {
         if (!command.recommend && probe == GpuProbe::passive) {
             std::cout << "OS GPU budgets skipped. Use --live to query them.\n";
         }
+#ifdef MIQOS_PROBE
+        if (command.run) idle_window("empty");
+#endif
         const HardwareResult result = detect_hardware(probe);
 
         if (const auto* error =
@@ -515,7 +528,11 @@ int wmain(int argc, wchar_t** argv) {
             command.execution.model = command.files.front();
             command.execution.telemetry = command.probe == GpuProbe::include_nvml;
             command.execution.details = command.details;
-            return miqos::execution::run(profile, command.request, command.execution);
+            const auto status = miqos::execution::run(profile, command.request, command.execution);
+#ifdef MIQOS_PROBE
+            if (!status) idle_window("unloaded");
+#endif
+            return status;
         }
         if (command.recommend) return show_recommendations(command, profile);
         const auto resources = miqos::budget_resources(profile, policy);

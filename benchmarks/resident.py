@@ -2,6 +2,7 @@
 import argparse
 import json
 import msvcrt
+import os
 from pathlib import Path
 import re
 import secrets
@@ -32,7 +33,26 @@ def ms(start):
     return round(1000 * (time.perf_counter() - start), 3)
 
 
-def trial(case, exe, model, out, ident):
+def idle_sample(proc):
+    """One second to settle, ten process-tree working sets 200 ms apart."""
+    time.sleep(1)
+    monitor = b.Monitor(proc)
+    samples = []
+    start = time.perf_counter()
+    for _ in range(10):
+        monitor.peak = 0
+        monitor.sample()
+        if not monitor.peak or proc.poll() is not None:
+            raise RuntimeError("Idle process measurement unavailable")
+        samples.append(monitor.peak)
+        time.sleep(.2)
+    smi = Path(os.environ["SystemRoot"]) / "System32/nvidia-smi.exe"
+    used = subprocess.check_output([smi, "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                                   text=True, timeout=10)
+    return dict(tree_ws=samples, device_used_mib=int(used.strip()), elapsed_ms=ms(start))
+
+
+def trial(case, exe, model, out, ident, idle=False):
     root = out / ident
     log = out / f"{ident}-{time.time_ns()}.log"
     port, key, env = b.free_port(), None, b.environment()
@@ -75,6 +95,8 @@ def trial(case, exe, model, out, ident):
                 row["ready_ms"] = ms(launch)
                 if not direct:
                     row["manifest"] = b.setup_model(port, store, model)
+                    if idle:
+                        row["empty"] = idle_sample(proc)
                     preload = time.perf_counter()
                     b.request(port, endpoint, data | {"stream": False})
                     row["preload_ms"] = ms(preload)
@@ -83,7 +105,7 @@ def trial(case, exe, model, out, ident):
                 for i, prompt in enumerate(PROMPTS):
                     path = out / f"{ident}-{i}.json"
                     if path.exists():
-                        continue
+                        raise RuntimeError("Interrupted session. Use a fresh folder to preserve request history.")
                     result, first, wall = b.request(port, endpoint, data | {
                         "prompt": prompt, "stream": True}, True, key)
                     t = result["timings"] if direct else result
@@ -99,14 +121,30 @@ def trial(case, exe, model, out, ident):
                                  first_request_ms=ms(launch) if i == 0 else None)
                     b.save(path, entry)
                     resident_requests += 1
+                if idle:
+                    if len(b.request(port, "/api/ps")["models"]) != 1:
+                        raise RuntimeError("Expected one resident model")
+                    row["loaded"] = idle_sample(proc)
                 end = time.perf_counter()
                 if not direct:
                     b.request(port, endpoint, {"model": b.TAG, "keep_alive": 0, "stream": False})
                 row["unload_request_ms"] = ms(end)
+                if idle:
+                    deadline = time.monotonic() + 15
+                    while b.request(port, "/api/ps")["models"]:
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError("Unload timed out")
+                        time.sleep(.1)
+                    row["empty_list_ms"] = ms(end)
+                    row["unloaded"] = idle_sample(proc)
+                    end = time.perf_counter()
             row["shutdown_ms"] = ms(end)
             row["process_ms"] = ms(launch)
         row.update(gpu)
         row.update(evidence(log))
+        if idle:
+            b.require_idle()
+            row["exited"] = True
         row["status"] = "ok"
     except (ValueError, OSError, KeyError, RuntimeError, subprocess.SubprocessError) as e:
         row.update(status="failed", error=str(e)[:300])
@@ -117,6 +155,7 @@ def trial(case, exe, model, out, ident):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--idle", action="store_true", help="One controlled Ollama session with idle samples")
     for name in ("model", "out", "ollama"):
         parser.add_argument("--" + name, type=Path, required=True)
     a = parser.parse_args()
@@ -131,8 +170,10 @@ def main():
         for model in (a.model, work / "ollama-models/blobs" / ("sha256-" + b.MODEL_SHA)):
             if b.sha(model) != b.MODEL_SHA:
                 raise ValueError("GGUF changed")
-        direct, hashes = b.verify_engine(b.ROOT / "build/engine-b13361-cuda",
-                                         out / "direct-cuda", "cuda")
+        direct, hashes = None, {}
+        if not a.idle:
+            direct, hashes = b.verify_engine(b.ROOT / "build/engine-b13361-cuda",
+                                             out / "direct-cuda", "cuda")
         config = dict(model=b.MODEL_SHA, direct=hashes, ollama=b.sha(a.ollama),
                       runner=b.sha(Path(__file__)), helpers=b.sha(Path(b.__file__)))
         path = out / "protocol.json"
@@ -140,12 +181,14 @@ def main():
             raise ValueError("Changed protocol, use a new directory")
         if not path.exists():
             b.save(path, config)
-        for n, cases in enumerate((CASES, CASES[::-1])):
+        for n, cases in enumerate((("controlled",),) if a.idle else (CASES, CASES[::-1])):
             for case in cases:
                 ident = f"{n}-{case}"
                 if not (out / (ident + ".json")).exists():
                     b.require_idle()
-                    trial(case, direct if case == "direct" else a.ollama.resolve(), a.model.resolve(), out, ident)
+                    trial(case, direct if case == "direct" else a.ollama.resolve(), a.model.resolve(), out, ident, a.idle)
+                if json.loads((out / (ident + ".json")).read_bytes())["status"] != "ok":
+                    raise SystemExit("Failure retained. Inspect session log.")
 
 
 if __name__ == "__main__":

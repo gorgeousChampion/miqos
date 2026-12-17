@@ -128,6 +128,11 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
             require(std::isfinite(*best), "Invalid model output.");
             const auto token = static_cast<llama_token>(best - logits);
             if (api.llama_vocab_is_eog(vocab, token)) break;
+#ifdef MIQOS_PROBE
+            const LONG index = c.trace.completed;
+            require(index >= 0 && index < 3 && s.output < 2048, "Invalid probe token index.");
+            c.trace.tokens[index][s.output] = token;
+#endif
             char piece[4096];
             const auto bytes = api.llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
             require(bytes >= 0 && bytes <= static_cast<int>(sizeof(piece)), "Invalid token encoding.");
@@ -171,6 +176,12 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
         s.output = 0;
         complete(since);
         publish(i + 1, since);
+    }
+    if (j.probe_options.idle) {
+        for (int n = 0; n < 100; ++n) {
+            require(!cancelled(c), "Idle session cancelled.");
+            std::this_thread::sleep_for(50ms);
+        }
     }
     c.trace.cleanup = probe::now();
 #endif
