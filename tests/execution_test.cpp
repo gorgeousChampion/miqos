@@ -76,6 +76,34 @@ void policy() {
     CHECK(recommend(h, {&m, 1}, r, default_registry()).plans.empty());
 }
 
+void identity() {
+    auto hw = machine();
+    auto gpu = add_gpu(hw);
+    MemoryRequest need{0, 0, 0, gpu.luid};
+    auto rejected = [&] {
+        try { (void)identify(hw, need); } catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    CHECK(rejected());
+    hw.gpu.adapters.front().pci_address = "01:00.0";
+    auto id = identify(hw, need);
+    hw.ram.available_bytes = 0;
+    hw.gpu.adapters.front().memory = {};
+    CHECK(id == identify(hw, need));
+    CHECK(!budget_resources(hw, request().limits).fits(need));
+    hw.gpu.adapters.front().device_id++;
+    CHECK(id != identify(hw, need));
+    hw.gpu.discovery_complete = false;
+    CHECK(rejected());
+    hw.gpu.discovery_complete = true;
+    add_gpu(hw);
+    hw.gpu.adapters.back().pci_address = "01:00.0";
+    CHECK(rejected());
+    hw.gpu.adapters.back().pci_address = "02:00.0";
+    hw.gpu.adapters.back().adapter_luid = gpu.luid;
+    CHECK(rejected());
+}
+
 void isolation(const wchar_t* file_name) {
     auto file = own(CreateFileW(file_name, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
     CHECK(digest(file.get()) == digest(file.get()));
@@ -125,6 +153,7 @@ int wmain(int argc, wchar_t** argv) {
     try {
         if (argc == 3 && std::wstring_view(argv[1]) == L"--worker") return simulated_worker(argv[2]);
         policy();
+        identity();
         isolation(argv[0]);
         return 0;
     } catch (const std::exception& error) {

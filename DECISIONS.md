@@ -50,3 +50,24 @@ Keep calibration opt-in and separate from shipping code. Use explicit
 bounded trials, per-trial files and protocol identity checks. Retain raw
 failures. No startup sweep, automatic ranking changes or cache promotion
 from these exploratory samples.
+
+## Verification and identity reuse · 6B.2 · 17 December 2026
+
+For b13361 CUDA, hash ggml-cuda.dll alongside the remaining DLLs when
+at least two threads are available. Check the complete locked set before
+the first engine load. Each new worker, including a retry, starts with
+no trust. The bounded resident probe alone amortizes verification over
+requests in the same worker. A persistent service would extend the model,
+driver, DLL and cancellation lifetimes. Revisit only with explicit session
+ownership, unload and pressure semantics. Never persist file metadata as
+proof of content. The equal-size substitution test exercises this rule.
+
+Carry the parent's unique discrete PCI address and vendor/device IDs with
+the LUID. Match the backend and revalidate the full identity in the worker
+immediately before loading. Use fresh worker budgets and refresh the parent
+on replanning. NVML is opt-in and no longer runs just to select a backend.
+The isolated identity timer fell to microseconds, but CUDA initialization
+absorbed most of that delay. Overlapping another discovery with verification
+did not consistently help. See the baseline, hash, identity, overlap and
+nvml runs under build/m6b2 and execution.isolation. Revisit the residual
+initialization cost with driver-level timing evidence.

@@ -102,6 +102,23 @@ void report(const Metrics& s, const Job& j) {
 }
 } // namespace
 
+AdapterIdentity identify(const HardwareProfile& hw, const MemoryRequest& need) {
+    if (!need.luid) return {};
+    const auto& adapters = hw.gpu.adapters;
+    const auto matches = [&](const auto& g) { return g.adapter_luid == *need.luid; };
+    check(hw.gpu.discovery_complete && std::count_if(adapters.begin(), adapters.end(), matches) == 1,
+          "Selected adapter missing or ambiguous.");
+    const auto& gpu = *std::find_if(adapters.begin(), adapters.end(), matches);
+    AdapterIdentity id{gpu.vendor_id, gpu.device_id};
+    check(gpu.kind == GpuKind::discrete && gpu.physical_adapter_count == 1 &&
+          !gpu.pci_address.empty() && gpu.pci_address.size() < sizeof(id.pci) &&
+          std::count_if(adapters.begin(), adapters.end(), [&](const auto& g) {
+              return g.pci_address == gpu.pci_address;
+          }) == 1, "Selected GPU changed or PCI identity is ambiguous.");
+    std::copy(gpu.pci_address.begin(), gpu.pci_address.end(), id.pci);
+    return id;
+}
+
 std::string digest(HANDLE file) {
     struct Hash {
         BCRYPT_HASH_HANDLE h{};
@@ -367,8 +384,8 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
             });
         });
     }
-    auto execute = [&](const Plan& p, const planning::Request& policy, Bytes* reduced_cap) {
-        const auto budgets = budget_resources(hw, policy.limits);
+    auto execute = [&](const HardwareProfile& current, const Plan& p, const planning::Request& policy, Bytes* reduced_cap) {
+        const auto budgets = budget_resources(current, policy.limits);
         validate(p, policy, o.tokens);
         const auto& k = p.key;
         check(budgets.fits(p.allocation), "Parent resource check failed.");
@@ -378,6 +395,7 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
         j.ram = budgets.ram;
         j.parent = budgets.query_process_id;
         j.need = p.allocation;
+        j.identity = identify(current, j.need);
         for (const auto& gpu : budgets.options) if (gpu.adapter_luid == k.luid) j.gpu = gpu;
         j.tokens = o.tokens;
         j.context = k.context;
@@ -411,18 +429,21 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
     }
     const auto& selected = choices.plans.front();
     Bytes reduced{};
-    const int exit_code = execute(selected, r, &reduced);
+    const int exit_code = execute(hw, selected, r, &reduced);
     if (!exit_code || !reduced || stop.stop_requested()) return exit_code;
     auto retry = r;
     retry.limits.gpu.cap_bytes = std::min(reduced, r.limits.gpu.cap_bytes);
     retry.require_gpu = true;
     retry.max_gpu_blocks = selected.key.gpu_layers - 1;
-    const auto next = recommend(hw, {&model, 1}, retry, registry, proof);
+    auto refreshed = detect_hardware(o.telemetry ? GpuProbe::include_nvml : GpuProbe::windows);
+    const auto* current = std::get_if<HardwareProfile>(&refreshed);
+    if (!current || identify(*current, selected.allocation) != identify(hw, selected.allocation)) return exit_code;
+    const auto next = recommend(*current, {&model, 1}, retry, registry, proof);
     for (const auto& p : next.plans) {
         if (p.key.luid != selected.key.luid || p.key.gpu_layers >= selected.key.gpu_layers ||
             p.key.cache != selected.key.cache || p.key.context != selected.key.context) continue;
         std::cerr << "GPU allowance fell before loading. Retrying once with fewer GPU blocks.\n";
-        return execute(p, retry, nullptr);
+        return execute(*current, p, retry, nullptr);
     }
     return exit_code;
 #endif

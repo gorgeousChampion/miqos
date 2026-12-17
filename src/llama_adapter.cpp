@@ -236,12 +236,19 @@ void run_llama(Channel& c) {
 #ifdef MIQOS_PROBE
     const auto identity = probe::now();
 #endif
-    const auto gpu = j.need.luid ? selected_gpu(snapshot(j), j) : GpuInfo{};
+    // Reuse only the parent's static identity for backend selection.
+    // Reconfirm it alongside the worker's own live pre-load budgets.
+    std::string pci;
+    if (j.need.luid) {
+        const auto n = strnlen_s(j.identity.pci, sizeof(j.identity.pci));
+        require(n && n < sizeof(j.identity.pci), "Missing GPU identity.");
+        pci.assign(j.identity.pci, n);
+    }
 #ifdef MIQOS_PROBE
     const auto init = probe::now();
     c.trace.identity = init - identity;
 #endif
-    auto device = j.need.luid ? api.select(gpu) : nullptr;
+    auto device = j.need.luid ? api.select(pci) : nullptr;
     api.llama_backend_init();
     struct Backend {
         Api& api;
@@ -258,7 +265,7 @@ void run_llama(Channel& c) {
 #endif
     if (fresh.ac_power) c.stats.ac_start = *fresh.ac_power;
     auto target = selected_gpu(fresh, j);
-    require(target.pci_address == gpu.pci_address && fresh.cpu.physical_cores >= j.threads,
+    require(fresh.cpu.physical_cores >= j.threads,
             "Hardware identity changed.");
     Guard guard(c, fresh);
 #ifdef MIQOS_PROBE

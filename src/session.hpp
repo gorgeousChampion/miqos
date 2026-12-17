@@ -18,6 +18,12 @@ inline Handle own(HANDLE h) {
     return {h, CloseHandle};
 }
 
+struct AdapterIdentity {
+    unsigned vendor{}, device{};
+    char pci[16]{};
+    bool operator==(const AdapterIdentity&) const = default;
+};
+
 struct Job {
 #ifdef MIQOS_PROBE
     probe::Options probe_options;
@@ -26,6 +32,7 @@ struct Job {
     MemoryRequest need{};
     Budget ram{};
     GpuOption gpu{};
+    AdapterIdentity identity{};
     DWORD parent{};
     HANDLE file{};
     Count context{}, tokens{}, threads{}, layers{}, offload{};
@@ -70,6 +77,7 @@ void emit(Channel&, std::string_view);
 int supervise(const Job&, std::stop_token, Bytes* reduced_gpu_cap = nullptr);
 int serve(std::wstring_view, void (*adapter)(Channel&));
 std::string digest(HANDLE file);
+AdapterIdentity identify(const HardwareProfile&, const MemoryRequest&);
 void run_llama(Channel&);
 void validate(const Plan&, const planning::Request&, Count tokens);
 } // namespace miqos::execution

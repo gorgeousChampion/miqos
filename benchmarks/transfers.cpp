@@ -15,7 +15,7 @@ void copy_trial(Channel& c) {
     api.llama_log_set([](ggml_log_level, const char*, void*) {}, nullptr);
     const auto cpu = api.attach(api.cpu);
     const auto gpu = selected_gpu(snapshot(c.job), c.job);
-    auto device = c.job.need.luid ? api.select(gpu) : api.ggml_backend_reg_dev_get(cpu, 0);
+    auto device = c.job.need.luid ? api.select(gpu.pci_address) : api.ggml_backend_reg_dev_get(cpu, 0);
     const auto fresh = snapshot(c.job);
     Guard guard(c, fresh);
     constexpr size_t bytes = 32 * mib;
@@ -94,6 +94,7 @@ int wmain(int argc, wchar_t** argv) {
             require(j.need.luid.has_value(), "No usable discrete adapter.");
         }
         require(limits.fits(j.need), "Insufficient allowance for copy trial.");
+        j.identity = identify(hw, j.need);
         auto dir = fs::canonical(argv[2]);
         require(dir.native().size() < std::size(j.directory) && GetDriveTypeW(dir.root_path().c_str()) == DRIVE_FIXED,
                 "Expected a local engine directory.");

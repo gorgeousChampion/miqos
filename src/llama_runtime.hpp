@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cmath>
 #include <mutex>
+#include <future>
 
 namespace miqos::execution::llama {
 using Clock = std::chrono::steady_clock;
@@ -43,7 +44,7 @@ struct Modules {
     fs::path dir;
     HMODULE base{}, registry{}, cpu{}, vk{}, llama{};
 
-    HMODULE load(const wchar_t* name) {
+    Handle verify(const wchar_t* name) const {
         struct Entry { const wchar_t* name; const char* hash; };
         static constexpr Entry entries[]{
 #include "engine_hashes.inc"
@@ -51,21 +52,19 @@ struct Modules {
         const auto it = std::find_if(std::begin(entries), std::end(entries), [&](const Entry& entry) {
             return std::wstring_view(name) == entry.name;
         });
-        require(it != std::end(entries) && !GetModuleHandleW(name), "Unrecognized or preloaded engine DLL.");
+        require(it != std::end(entries), "Unrecognized engine DLL.");
         const auto path = dir / name;
         auto file = own(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                     FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         BY_HANDLE_FILE_INFORMATION info{};
-#ifdef MIQOS_PROBE
-        const auto verify_start = probe::now();
-#endif
         require(GetFileInformationByHandle(file.get(), &info) && !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
             && !info.nFileSizeHigh && info.nFileSizeLow < 1024 * mib && digest(file.get()) == it->hash,
             "Engine DLL SHA-256 mismatch or unsafe path.");
-#ifdef MIQOS_PROBE
-        verify_ms += probe::now() - verify_start;
-#endif
-        locks.push_back(std::move(file));
+        return file;
+    }
+    HMODULE load(const wchar_t* name) const {
+        require(!GetModuleHandleW(name), "Preloaded engine DLL.");
+        const auto path = dir / name;
         auto h = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         require(h != nullptr, "Cannot load the verified library or a system dependency.");
         return h;
@@ -74,19 +73,33 @@ struct Modules {
         require(dir.is_absolute() && dir == fs::canonical(dir), "Engine directory changed.");
         locks.push_back(own(CreateFileW(dir.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr)));
-        load(L"libomp.dll");
-        base = load(L"ggml-base.dll");
-        registry = load(L"ggml.dll");
-        cpu = load(L"ggml-cpu-haswell.dll");
+        // Verify the entire selected set before loading anything. Overlap
+        // the largest CUDA file with the rest, never split a file digest.
+        struct Dependency { const wchar_t* name; HMODULE* module; };
+        std::vector<Dependency> deps{{L"libomp.dll", nullptr}, {L"ggml-base.dll", &base},
+            {L"ggml.dll", &registry}, {L"ggml-cpu-haswell.dll", &cpu}};
+        std::future<Handle> cuda;
+#ifdef MIQOS_PROBE
+        const auto verify_start = probe::now();
+#endif
         if (j.target == Target::cuda) {
-            load(L"cudart64_12.dll");
-            load(L"cublasLt64_12.dll");
-            load(L"cublas64_12.dll");
-            vk = load(L"ggml-cuda.dll");
+            deps.insert(deps.end(), {{L"cudart64_12.dll", nullptr}, {L"cublasLt64_12.dll", nullptr},
+                                     {L"cublas64_12.dll", nullptr}, {L"ggml-cuda.dll", &vk}});
+            if (j.threads > 1)
+                cuda = std::async(std::launch::async, [this, name = deps.back().name] { return verify(name); });
         } else if (j.need.luid) {
-            vk = load(L"ggml-vulkan.dll");
+            deps.push_back({L"ggml-vulkan.dll", &vk});
         }
-        llama = load(L"llama.dll");
+        deps.push_back({L"llama.dll", &llama});
+        for (auto [name, module] : deps)
+            locks.push_back(module == &vk && cuda.valid() ? cuda.get() : verify(name));
+#ifdef MIQOS_PROBE
+        verify_ms = probe::now() - verify_start;
+#endif
+        for (auto [name, module] : deps) {
+            auto h = load(name);
+            if (module) *module = h;
+        }
     }
 };
 
@@ -139,7 +152,7 @@ struct Api : Modules {
         ggml_backend_register(reg);
         return reg;
     }
-    ggml_backend_dev_t select(const GpuInfo& gpu) {
+    ggml_backend_dev_t select(const std::string& pci) {
         const auto reg = attach(vk);
         ggml_backend_dev_t selected{};
         for (size_t i = 0; i < ggml_backend_reg_dev_count(reg); ++i) {
@@ -148,7 +161,7 @@ struct Api : Modules {
             ggml_backend_dev_get_props(device, &props);
             if (props.type != GGML_BACKEND_DEVICE_TYPE_GPU || !props.device_id) continue;
             const std::string_view id = props.device_id;
-            if (!id.ends_with(":" + gpu.pci_address)) continue;
+            if (!id.ends_with(":" + pci)) continue;
             require(!selected, "Ambiguous compute backend PCI address.");
             selected = device;
         }
@@ -163,10 +176,7 @@ inline GpuInfo selected_gpu(const HardwareProfile& h, const Job& j) {
     const auto it = std::find_if(adapters.begin(), adapters.end(), [&](const auto& g) {
         return g.adapter_luid == *j.need.luid;
     });
-    require(h.gpu.discovery_complete && it != adapters.end() && !it->pci_address.empty() &&
-        it->kind == GpuKind::discrete && std::count_if(adapters.begin(), adapters.end(), [&](const auto& g) {
-            return g.pci_address == it->pci_address;
-        }) == 1, "Selected GPU changed or PCI identity is ambiguous.");
+    require(identify(h, j.need) == j.identity, "Hardware identity changed.");
     return *it;
 }
 
