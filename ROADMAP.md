@@ -6,8 +6,8 @@ x64. [Offline recommendations](docs/recommendations.md) combine the
 All shipped plans are experimental. First live memory queries can exceed
 one second. [Controlled inference](docs/execution.md) has single-sequence
 CPU, discrete Vulkan and NVIDIA CUDA coverage. The competitive matrix
-is complete. 6B.1 records first-use costs and corrects placement. Hardware
-calibration and live Qwen partial verification remain open in 6B.2.
+is complete. 6B.2 verified the capped Qwen placement, reduced verification
+time and exercised opt-in calibration. Automatic tuning has not started.
 
 ## Repository audit, 16 December 2026
 
@@ -71,7 +71,8 @@ for the selection rules, safety boundaries and resource targets.
 | 5. llama.cpp execution | Run verified b13361 in a bounded worker and record power-aware results | [Benchmark 008](docs/benchmarks/008-execution.md) covers CPU Stories, full and partial offload on both models, predicted and observed memory and a fixed llama.cpp reference. Release and Debug each passed 22 tests |
 | 6A. CUDA and competitive baselines | Integrate CUDA and compare direct llama.cpp, isolated Ollama and Miqos | [Benchmark 009](docs/benchmarks/009-competitive.md) records 156 attempts, matched and unmatched settings, and the CUDA partial memory limitation |
 | 6B.1. Integrity and prediction | Check first use against residency, correct GPU placement and host memory estimates | [Benchmark 010](docs/benchmarks/010-integrity.md) covers 30 requests, all 12 historical failures, Stories CUDA partial execution and 24 checks in both builds |
-| 6B.2. Hardware calibration | Verify Qwen partial with sufficient RAM, measure safe overhead reductions and run bounded calibration | Validate resume, operating-point invalidation, hardware and workload coverage, pressure handling and output equivalence. No automatic tuning in this phase |
+| 6B.2. Hardware calibration | Verify Qwen partial with sufficient RAM, measure safe overhead reductions and run bounded calibration | [Benchmark 011](docs/benchmarks/011-calibration.md) covers two 3500 MiB successes, 15 startup trials, nine GPU and 12 CPU trials, matched idle windows, resume and 24/24 tests in both builds. Qwen CPU, battery and other machines remain unmeasured |
+| 6C. Automatic optimization | Future work, pending owner direction | Require fresh feasibility checks, compatible measurements and quality evidence before using calibration in selection |
 | 7. GUI and release | Provide a simple task-first interface, package separately from engines and models, document installation and licensing | Clean Windows 11 install and removal, end-to-end smoke tests, startup, idle CPU/RAM, unloaded VRAM and package size |
 
 Across steps 2–6, add vendor-specific probes only where they resolve an

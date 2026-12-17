@@ -92,6 +92,11 @@ Pass `-DMIQOS_STORIES:FILEPATH=<absolute path>` to add the real CPU and
 tamper-rejection checks. Never commit SDKs, engines, model files or prompts
 from personal use. See [benchmark 008](docs/benchmarks/008-execution.md).
 
+For opt-in Release calibration, see [benchmark 011](docs/benchmarks/011-calibration.md).
+Use a fresh evidence folder unless resuming the identical protocol. Keep
+the original probe executable for resume. The calibration scripts use
+the test-only `build/m6b2/Release/calibration_probe.exe` by default.
+
 ## Engineering constraints
 
 - Use C++20, standard extensions disabled and MSVC /W4. Keep collection,

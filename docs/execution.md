@@ -48,10 +48,14 @@ identified by SHA-256. It leaves the regular model license policy in force.
   starts from the same Miqos executable with an explicit system working
   directory, restricted inherited handles and a small environment. No
   shell interprets the prompt, paths or generated text.
-- The worker locks and verifies DLLs before loading. It uses the system
+- The worker locks and verifies the whole selected DLL set before loading.
+  With at least two threads it hashes the largest CUDA DLL concurrently
+  with the rest. Each new worker repeats all SHA-256 checks. It uses the system
   loader search for OS dependencies, checks required ABI exports, verifies
   the CPU backend score and matches the selected GPU adapter to the
-  installed backend's PCI address. It checks cache block sizes and reads
+  installed backend's PCI address. It confirms the parent's unique PCI
+  address, LUID and device IDs against fresh Windows discovery before load.
+  It checks cache block sizes and reads
   the allocated context. It opens the engine stream through the release
   UCRT so both Miqos configurations can use the official release DLL.
 - Immediately before loading, it checks new RAM and GPU headroom inside
@@ -62,17 +66,24 @@ identified by SHA-256. It leaves the regular model license policy in force.
   snapshot allowances. This sampling can miss transient driver allocations.
   [WDDM backing store](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/sharing-backing-store-with-kmd)
 - A lower known GPU allowance during worker preflight can trigger one new
-  worker on the same GPU with fewer blocks and the reduced cap. The retry
+  worker on the same GPU with fewer blocks and the reduced cap. The parent
+  samples fresh headroom before replanning. The retry
   keeps context and cache precision, and repeats verification and resource
   checks. Load failures, runtime cancellations and crashes do not retry.
   [Benchmark 010](benchmarks/010-integrity.md) covers the CUDA host buffer
-  change and the remaining partial verification gap.
+  change. [Benchmark 011](benchmarks/011-calibration.md) verifies live
+  Qwen partial offload and documents the optional calibration scripts.
 - The worker releases its model and context on exit. The supervisor propagates
   failures, checks completion and cancels a worker that stalls or exceeds a
   limit. It gives cancellation a three-second grace interval, then terminates
   the job if needed. Process termination also handles parent loss. The job
   controls resources and lifetime within the current user account. Use trusted
   model files and system drivers.
+
+The CLI unloads automatically when a completion ends. Ctrl+C cancels an
+active run and releases the worker. The test-only resident probe uses
+one worker for up to three fixed prompts, clears KV between requests and
+then unloads. No model service, idle polling or calibration runs at startup.
 
 ## Hardware context
 
