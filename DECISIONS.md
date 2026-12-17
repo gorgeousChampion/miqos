@@ -111,3 +111,23 @@ noise. Reject material output changes even when the answer looks plausible.
 The 011 power variation and diverging capped answers motivate these gates.
 See optimizer.policy and planning.qwen_cuda. Revisit the prior and search
 width only with independent regret measurements in 6C.2.
+
+## Search lifetime and evidence · 6C.1
+
+Use the same short-lived, guarded execution for calibration and delivery.
+Measure the actual prompt and requested output rather than extrapolating
+from a reduced workload. Hide trial streams and compare token ID digests.
+One console handler spans the search. A deadline ends the current private
+trial job, never the user's other processes. Cancellation suppresses the
+final answer. The duration covers search, with final delivery separate.
+Read live resources before each dispatch and independently in each worker.
+Retain the single lower-placement fallback on a known pre-load reduction.
+
+Store each accepted sample separately using current-user Windows DPAPI
+and atomic replacement. Recheck the model under its read lock, executable
+digest, workload, exact configuration, device, driver and power identity.
+Expire records after seven days. Treat them as ranking evidence only.
+Never restore commands, flags, code, authorizations or memory availability.
+If protected storage is unavailable, continue in memory. The Windows
+sandbox refused protection in the pilot. A normal account persisted all
+seven Quick rows and Deep reused them. Avoid a plaintext fallback.

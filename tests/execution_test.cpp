@@ -128,6 +128,14 @@ void isolation(const wchar_t* file_name) {
         CHECK(GetTickCount64() - start < 8000);
     }
     j.tokens = 5;
+    {
+        auto start = std::chrono::steady_clock::now();
+        Observation trial{start + std::chrono::milliseconds(100), {}};
+        j.tokens = 4;
+        CHECK(supervise(j, {}, nullptr, &trial) && trial.expired);
+        CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(3));
+        j.tokens = 5;
+    }
     bool rejected = false;
     try { supervise(j, {}); } catch (const std::runtime_error&) { rejected = true; }
     CHECK(rejected);

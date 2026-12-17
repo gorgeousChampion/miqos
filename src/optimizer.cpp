@@ -117,7 +117,7 @@ Space generate(const HardwareProfile& h, const Model& model, const Request& r, c
         return any;
     };
     auto ctx = r.context;
-    if (goal == Goal::context) {
+    if (goal == Goal::context || r.preferred_context) {
         Count high = static_cast<Count>(std::min<Bytes>(model.info.attention.context.value_or(ctx),
                                                       r.preferred_context ? r.preferred_context : 1048576));
         // The dense footprint is monotone with context at fixed placement.
@@ -257,7 +257,7 @@ Decision search(Space& space, Mode mode, const Control& control) {
             const double noise = std::max({.05, a.spread, b.spread});
             const bool tie = std::abs(a.median / b.median - 1) <= .05;
             if ((a.median < b.median * (1 - noise) && a.spread <= .20) ||
-                (tie && a.spread <= .10 && a.spread <= b.spread + .02 &&
+                (tie && a.median <= initial.median * 1.05 && a.spread <= .10 && a.spread <= b.spread + .02 &&
                  resource(list[i].plan) < resource(list[winner].plan))) winner = i;
         }
         result.selected = winner;
@@ -287,6 +287,7 @@ Decision search(Space& space, Mode mode, const Control& control) {
             active.push_back(i);
     }
     if (active.size() < 2) return stop(Stop::complete);
+    std::vector<bool> evaluated(list.size());
     for (size_t pass = 1; pass <= 3; ++pass) {
         for (auto i : active) {
             auto& c = list[i];
@@ -296,9 +297,12 @@ Decision search(Space& space, Mode mode, const Control& control) {
             if (!(remaining > 0)) return stop(Stop::deadline);
             ++result.attempts;
             const auto trial = control.measure(i, remaining);
+            if (trial.sample && !evaluated[i]) {
+                evaluated[i] = true;
+                ++result.evaluated;
+            }
             if (trial.stop != Stop::complete) return stop(trial.stop);
             if (!trial.sample || !acceptable(c, *trial.sample, space.tokens)) return stop(Stop::conditions);
-            if (c.samples.empty()) ++result.evaluated;
             c.samples.push_back(*trial.sample);
             rank();
             if (!i && !eligible(i)) return stop(Stop::conditions);

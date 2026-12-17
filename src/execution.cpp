@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "tuning.hpp"
 
 #include <bcrypt.h>
 #include <algorithm>
@@ -119,7 +120,27 @@ AdapterIdentity identify(const HardwareProfile& hw, const MemoryRequest& need) {
     return id;
 }
 
-std::string digest(HANDLE file) {
+namespace {
+std::string hex_digest(const UCHAR (&bytes)[32]) {
+    std::string hex;
+    for (auto b : bytes) {
+        constexpr char alphabet[] = "0123456789abcdef";
+        hex += alphabet[b >> 4];
+        hex += alphabet[b & 15];
+    }
+    return hex;
+}
+}
+
+std::string sha256(std::string_view text) {
+    UCHAR bytes[32]{};
+    check(text.size() <= MAXDWORD && BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
+          reinterpret_cast<PUCHAR>(const_cast<char*>(text.data())), static_cast<ULONG>(text.size()), bytes, 32) == 0,
+          "SHA-256 failed.");
+    return hex_digest(bytes);
+}
+
+std::string digest(HANDLE file, const std::function<bool()>& abort) {
     struct Hash {
         BCRYPT_HASH_HANDLE h{};
         ~Hash() { if (h) BCryptDestroyHash(h); }
@@ -128,6 +149,10 @@ std::string digest(HANDLE file) {
           "SHA-256 initialization failed.");
     std::array<UCHAR, 65536> buffer;
     for (;;) {
+        if (abort && abort()) {
+            check(SetFilePointerEx(file, {}, nullptr, FILE_BEGIN), "Cannot rewind interrupted digest.");
+            return {};
+        }
         DWORD n{};
         check(ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &n, nullptr), "SHA-256 read failed.");
         if (!n) break;
@@ -136,13 +161,7 @@ std::string digest(HANDLE file) {
     UCHAR bytes[32]{};
     check(BCryptFinishHash(hash.h, bytes, 32, 0) == 0 && SetFilePointerEx(file, {}, nullptr, FILE_BEGIN),
           "SHA-256 verification failed.");
-    std::string hex;
-    for (auto b : bytes) {
-        constexpr char alphabet[] = "0123456789abcdef";
-        hex += alphabet[b >> 4];
-        hex += alphabet[b & 15];
-    }
-    return hex;
+    return hex_digest(bytes);
 }
 
 void emit(Channel& c, std::string_view piece) {
@@ -155,8 +174,11 @@ void emit(Channel& c, std::string_view piece) {
     InterlockedExchange(&c.written, pos);
 }
 
-int supervise(const Job& j, std::stop_token stop, Bytes* reduced_gpu_cap) {
-    Console console;
+int supervise(const Job& j, std::stop_token stop, Bytes* reduced_gpu_cap, Observation* trial, bool console_owned) {
+    std::optional<Console> console;
+    if (!console_owned) console.emplace();
+    const auto started = steady_clock::now();
+    auto elapsed_ms = [&] { return duration<double, std::milli>(steady_clock::now() - started).count(); };
     SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     auto mapping = own(CreateFileMappingW(INVALID_HANDLE_VALUE, &inherit, PAGE_READWRITE, 0, sizeof(Channel), nullptr));
     View view(mapping.get());
@@ -212,12 +234,21 @@ int supervise(const Job& j, std::stop_token stop, Bytes* reduced_gpu_cap) {
     LONG offset = 0;
     bool stopping = false;
     for (;;) {
-        const auto status = WaitForSingleObject(process.get(), 15);
+        if (trial && steady_clock::now() >= trial->deadline) {
+            trial->expired = true;
+            InterlockedExchange(&c.cancel, 1);
+            TerminateJobObject(job.get(), 2);
+            check(WaitForSingleObject(process.get(), 5000) == WAIT_OBJECT_0, "Trial shutdown timed out.");
+            return 1;
+        }
+        const auto status = WaitForSingleObject(process.get(), trial ? 2 : 15);
         check(status == WAIT_OBJECT_0 || status == WAIT_TIMEOUT, "Worker wait failed.");
         const auto end = InterlockedCompareExchange(&c.written, 0, 0);
         check(end >= offset && static_cast<size_t>(end) <= sizeof(c.stream), "Invalid worker output.");
         if (end > offset) {
-            std::cout.write(c.stream + offset, end - offset).flush();
+            if (trial) {
+                if (!offset) trial->sample.first_ms = elapsed_ms();
+            } else std::cout.write(c.stream + offset, end - offset).flush();
             offset = end;
         }
 #ifdef MIQOS_PROBE
@@ -256,7 +287,13 @@ int supervise(const Job& j, std::stop_token stop, Bytes* reduced_gpu_cap) {
 #ifdef MIQOS_PROBE
     probe::report(c.trace, c.job.probe_options);
 #endif
-    if (j.tokens) report(c.stats, j);
+    if (trial) {
+        const auto& s = c.stats;
+        trial->sample = {trial->sample.first_ms, elapsed_ms(), s.generation_ms, s.input, s.output,
+                         std::string(s.token_hash, strnlen_s(s.token_hash, sizeof(s.token_hash))),
+                         s.peak_ws, s.peak_local, s.peak_shared, s.peak_commit, s.min_limit_mw,
+                         s.max_limit_mw, s.peak_temp, s.peak_power, s.min_clock, s.max_clock, s.ac_start, s.ac_end};
+    } else if (j.tokens) report(c.stats, j);
     return std::cout.flush() ? 0 : 1;
 }
 
@@ -270,17 +307,23 @@ int serve(std::wstring_view value, void (*adapter)(Channel&)) {
     try {
         check(SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32), "Cannot restrict DLL search.");
         check(adapter != nullptr, "Offline build. Fetch and configure the pinned SDK first.");
+        DWORD_PTR mask = static_cast<DWORD_PTR>(c.job.settings.affinity);
 #ifdef MIQOS_PROBE
         c.trace.entry = probe::now();
-        const auto mask = c.job.probe_options.mask;
+        mask = c.job.probe_options.mask;
+#endif
         if (mask) {
             DWORD_PTR process{}, system{};
             check(SetProcessAffinityMask(GetCurrentProcess(), mask) &&
                 GetProcessAffinityMask(GetCurrentProcess(), &process, &system) && process == mask,
                 "Unable to restrict worker to requested CPU class.");
         }
-#endif
         adapter(c);
+        if (mask) {
+            DWORD_PTR process{}, system{};
+            check(GetProcessAffinityMask(GetCurrentProcess(), &process, &system) && mask == process,
+                  "Worker affinity changed.");
+        }
 #ifdef MIQOS_PROBE
         DWORD_PTR system{};
         check(GetProcessAffinityMask(GetCurrentProcess(), &c.trace.affinity, &system) &&
@@ -330,8 +373,28 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
     (void)hw; (void)r; (void)o; (void)stop;
     throw std::runtime_error("Offline build. Run scripts/fetch-llama.ps1 and reconfigure.");
 #else
-    check(!o.prompt.empty() && o.prompt.size() <= 8192 && !o.model.empty() && !o.engine.empty(),
+    check(!o.prompt.empty() && o.prompt.size() <= 8192 && !o.model.empty() && (!o.engine.empty() || o.automatic),
           "Provide an engine directory, one model and a prompt.");
+    Console console;
+    auto abort = [&] { return stop.stop_requested() || InterlockedCompareExchange(&interrupted, 0, 0); };
+    auto common = o.engine, cuda = o.engine;
+    if (o.engine.empty()) {
+        wchar_t exe[32768]{};
+        const auto n = GetModuleFileNameW(nullptr, exe, 32768);
+        check(n && n < 32768, "Cannot locate installed engine packages.");
+        const auto root = fs::path(exe).parent_path().parent_path().parent_path();
+        common = root / L"engine-b13361";
+        cuda = root / L"engine-b13361-cuda";
+    }
+    auto installed = [](const fs::path& entry) {
+        std::error_code ec;
+        return fs::is_regular_file(entry, ec);
+    };
+    const bool allow_vk = (!o.fixed_backend || o.target == Target::vulkan) && installed(common / "ggml-vulkan.dll");
+    const bool allow_cuda = (!o.fixed_backend || o.target == Target::cuda) && installed(cuda / "ggml-cuda.dll");
+    const auto cpu = installed(common / "llama.dll") ? common : cuda;
+    if (!installed(cpu / "llama.dll") && o.engine.empty())
+        throw std::runtime_error("No installed engine package. Specify --engine-dir or install the pinned local package.");
 #ifdef MIQOS_PROBE
     const auto inspect_start = probe::now();
 #endif
@@ -351,10 +414,13 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
 #endif
     auto registry = default_registry();
     std::erase_if(registry.backends, [&](const auto& engine) {
-        return engine.target != Target::cpu && engine.target != o.target;
+        return engine.target != Target::cpu && !(engine.target == Target::vulkan && allow_vk) &&
+               !(engine.target == Target::cuda && allow_cuda);
     });
     // No untested GPU cache fallback or expert-placement translation.
     for (auto& engine : registry.backends) {
+        engine.tune_batch = true;
+        engine.tune_flash = engine.target == Target::cuda;
 #ifdef MIQOS_PROBE
         if (probe::number("MIQOS_Q8", 0))
             std::erase_if(engine.techniques, [](const auto& t) { return !t.fp16_values; });
@@ -365,14 +431,13 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
     }
     std::vector<Acceleration> proof;
     if (r.limits.gpu.cap_bytes && r.limits.ram.cap_bytes) {
-        if (o.target == Target::vulkan) proof = probe_vulkan(hw.gpu);
-        if (o.target == Target::cuda) {
+        if (allow_vk) proof = probe_vulkan(hw.gpu);
+        if (allow_cuda) {
             wchar_t system[MAX_PATH]{};
             const auto length = GetSystemDirectoryW(system, MAX_PATH);
             const bool driver = length && length < MAX_PATH &&
                 fs::is_regular_file(fs::path(system) / L"nvcuda.dll");
-            const bool package = fs::is_regular_file(o.engine / L"ggml-cuda.dll");
-            if (driver && package) {
+            if (driver) {
                 for (const auto& gpu : hw.gpu.adapters) {
                     if (gpu.vendor_id == 0x10de && gpu.physical_adapter_count == 1u)
                         proof.push_back({gpu.adapter_luid, gpu.vendor_id, Target::cuda,
@@ -387,7 +452,7 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
             });
         });
     }
-    auto execute = [&](const HardwareProfile& current, const Plan& p, const planning::Request& policy, Bytes* reduced_cap) {
+    auto prepare = [&](const HardwareProfile& current, const Plan& p, const planning::Request& policy) {
         const auto budgets = budget_resources(current, policy.limits);
         validate(p, policy, o.tokens);
         const auto& k = p.key;
@@ -399,6 +464,7 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
         j.parent = budgets.query_process_id;
         j.need = p.allocation;
         j.identity = identify(current, j.need);
+        check(j.identity == identify(hw, j.need), "The selected adapter changed. Replan.");
         for (const auto& gpu : budgets.options) if (gpu.adapter_luid == k.luid) j.gpu = gpu;
         j.tokens = o.tokens;
         j.context = k.context;
@@ -415,15 +481,22 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
         j.probe_options.inspect = plan_start - inspect_start;
         j.probe_options.planning = probe::now() - plan_start;
 #endif
-        const auto dir = fs::canonical(o.engine);
+        const auto dir = fs::canonical(p.target == Target::cuda ? cuda : p.target == Target::vulkan ? common : cpu);
         check(dir.native().size() < std::size(j.directory) && GetDriveTypeW(dir.root_path().c_str()) == DRIVE_FIXED,
               "Expected a local engine directory.");
         std::copy(dir.native().begin(), dir.native().end(), std::begin(j.directory));
         check(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, o.prompt.c_str(), -1, j.prompt,
               sizeof(j.prompt), nullptr, nullptr) > 0, "Invalid or oversized prompt.");
+        check(SetFilePointerEx(j.file, {}, nullptr, FILE_BEGIN), "Cannot rewind locked model.");
+        return j;
+    };
+    if (o.automatic)
+        return optimize(hw, r, o, model, file.get(), registry, proof, prepare, abort, stop);
+    auto execute = [&](const HardwareProfile& current, const Plan& p, const planning::Request& policy, Bytes* reduced_cap) {
+        auto j = prepare(current, p, policy);
         std::cout << explain(p, policy, o.details)
                   << "Verifying engine and resources before loading...\n" << std::flush;
-        return supervise(j, stop, reduced_cap);
+        return supervise(j, stop, reduced_cap, nullptr, true);
     };
     const auto choices = recommend(hw, {&model, 1}, r, registry, proof);
     if (choices.plans.empty()) {

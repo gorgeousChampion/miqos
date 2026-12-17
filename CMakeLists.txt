@@ -50,11 +50,13 @@ if(BUILD_TESTING)
         # Compile a separate instrumented executable. Probe options and
         # resident request handling never enter the production binary.
         add_executable(calibration_probe benchmarks/probe.hpp src/main.cpp src/inspect_cli.cpp
-                       src/execution.cpp src/llama_adapter.cpp)
+                       src/execution.cpp src/llama_adapter.cpp src/tuning.cpp src/history.cpp)
         target_compile_definitions(calibration_probe PRIVATE MIQOS_HAS_LLAMA MIQOS_PROBE)
+        add_executable(idle_benchmark benchmarks/idle.cpp)
+        target_link_libraries(idle_benchmark PRIVATE miqos_core)
         target_include_directories(calibration_probe PRIVATE benchmarks "${CMAKE_CURRENT_BINARY_DIR}")
         target_include_directories(calibration_probe SYSTEM PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/llama-sdk")
-        target_link_libraries(calibration_probe PRIVATE miqos_core bcrypt)
+        target_link_libraries(calibration_probe PRIVATE miqos_core bcrypt crypt32)
         add_executable(transfer_benchmark benchmarks/transfers.cpp)
         target_include_directories(transfer_benchmark PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}")
         target_include_directories(transfer_benchmark SYSTEM PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/llama-sdk")
@@ -66,6 +68,8 @@ if(BUILD_TESTING)
         set_tests_properties(execution.stories PROPERTIES PASS_REGULAR_EXPRESSION "output=8 " TIMEOUT 45)
         add_test(NAME execution.rejections COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:miqos>
             "-DENGINE=${MIQOS_LLAMA_DIR}" "-DSTORIES=${MIQOS_STORIES}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/rejections.cmake")
+        add_test(NAME optimizer.integration COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:miqos>
+            "-DENGINE=${MIQOS_LLAMA_DIR}" "-DSTORIES=${MIQOS_STORIES}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/optimizer.cmake")
     endif()
     add_executable(recommend_benchmark benchmarks/recommend.cpp)
     target_link_libraries(recommend_benchmark PRIVATE miqos_core)

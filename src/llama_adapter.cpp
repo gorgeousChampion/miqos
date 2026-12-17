@@ -65,12 +65,13 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
     auto cp = api.llama_context_default_params();
     cp.n_ctx = j.context;
     cp.n_seq_max = 1;
-    cp.n_batch = cp.n_ubatch = 128;
+    cp.n_batch = j.settings.batch;
+    cp.n_ubatch = j.settings.micro;
     cp.n_outputs_max = cp.n_outputs_max_per_seq = 1;
     cp.n_threads = cp.n_threads_batch = static_cast<int>(j.threads);
     cp.offload_kqv = j.gpu_cache;
     cp.op_offload = false;
-    cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    cp.flash_attn_type = j.settings.flash ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED;
 #ifdef MIQOS_PROBE
     cp.n_batch = j.probe_options.batch;
     cp.n_ubatch = j.probe_options.micro;
@@ -91,11 +92,15 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
         api.llama_batch_ext_init(ctx), api.llama_batch_ext_free);
     require(batch != nullptr, "Cannot allocate decode batch.");
     s.context_ms = elapsed(setup);
+    bool verify_settings = j.trial || j.settings != optimization::Settings{};
 #ifdef MIQOS_PROBE
-    require(api.llama_n_threads(ctx) == cp.n_threads && api.llama_n_threads_batch(ctx) == cp.n_threads_batch &&
+    verify_settings = true;
+#endif
+    if (verify_settings) require(api.llama_n_threads(ctx) == cp.n_threads && api.llama_n_threads_batch(ctx) == cp.n_threads_batch &&
             api.llama_n_batch(ctx) == cp.n_batch && api.llama_n_ubatch(ctx) == cp.n_ubatch,
             "Backend changed requested batch or thread settings.");
-#endif
+    require(!j.settings.flash || InterlockedCompareExchange(&c.flash_confirmed, 0, 0) == 1,
+            "Backend did not confirm Flash Attention.");
     const auto complete = [&](Clock::time_point request_start) {
         llama_pos position = 0;
         const auto decode = [&](std::span<const llama_token> tokens) {
@@ -119,6 +124,7 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
         s.prompt_ms = elapsed(prefill);
         Clock::time_point first{};
         std::vector<Clock::time_point> times;
+        std::vector<llama_token> generated;
         times.reserve(j.tokens);
         while (s.output < j.tokens) {
             require(!cancelled(c), "Cancelled or runtime budget exceeded.");
@@ -128,6 +134,7 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
             require(std::isfinite(*best), "Invalid model output.");
             const auto token = static_cast<llama_token>(best - logits);
             if (api.llama_vocab_is_eog(vocab, token)) break;
+            if (j.trial) generated.push_back(token);
 #ifdef MIQOS_PROBE
             const LONG index = c.trace.completed;
             require(index >= 0 && index < 3 && s.output < 2048, "Invalid probe token index.");
@@ -153,6 +160,11 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
         s.late_ms = std::chrono::duration<double, std::milli>(times.back() - times[s.output - 1 - s.window]).count();
         require(guard.measure(), "Runtime budget exceeded during generation.");
         guard.decoding = false;
+        if (j.trial) {
+            const auto hash = sha256({reinterpret_cast<const char*>(generated.data()),
+                                      generated.size() * sizeof(llama_token)});
+            std::copy(hash.begin(), hash.end(), s.token_hash);
+        }
     };
     complete(start);
 #ifdef MIQOS_PROBE
@@ -191,7 +203,11 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
 
 void run_llama(Channel& c) {
     const auto& j = c.job;
-    require(j.context && j.context <= 1048576 && j.tokens && j.tokens < j.context &&
+    require((j.settings.batch == 128 || j.settings.batch == 64) &&
+            (j.settings.micro == 128 || j.settings.micro == 64) && j.settings.micro <= j.settings.batch &&
+            (!j.settings.flash || (j.target == Target::cuda && !j.q8_keys && j.gpu_cache &&
+                                   j.offload == j.layers + 1)) &&
+            j.context && j.context <= 1048576 && j.tokens && j.tokens <= 2048 && j.tokens < j.context &&
             j.threads && j.threads <= 1024 && j.layers && j.layers <= 256 &&
             j.offload <= j.layers + 1 && (j.offload != 0) == j.need.luid.has_value() &&
             (j.need.luid ? j.target == Target::vulkan || j.target == Target::cuda : j.target == Target::cpu) &&
@@ -223,6 +239,9 @@ void run_llama(Channel& c) {
             (!j.q8_keys || (block(GGML_TYPE_Q8_0) == 32 && bytes(GGML_TYPE_Q8_0) == 34)),
             "Installed cache layout disagrees with the planned block size.");
     api.llama_log_set([](ggml_log_level level, const char* message, void* user) {
+        if (message && std::strstr(message, "llama_context: flash_attn") &&
+            std::strstr(message, "= enabled"))
+            InterlockedExchange(&static_cast<Channel*>(user)->flash_confirmed, 1);
 #ifdef MIQOS_PROBE
         if (message && (std::strstr(message, "buffer size") || std::strstr(message, "offloaded ") ||
                         std::strstr(message, "flash_attn") || std::strstr(message, "K ("))) {

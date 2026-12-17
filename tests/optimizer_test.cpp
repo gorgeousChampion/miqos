@@ -104,7 +104,19 @@ void search_policy() {
     CHECK(short_run.selected == 1 && short_run.attempts <= 7);
     space = f.space();
     env.measure = [](size_t i, double) {return Trial{sample(i ? 99 : 100)};};
-    CHECK(search(space, Mode::quick, env).median_cost >= 99. / 15 || space.candidates[0].samples.size() == 2);
+    auto tie = search(space, Mode::quick, env);
+    CHECK(tie.selected == 0 || space.candidates[tie.selected].plan.allocation.host_bytes <
+                               space.candidates[0].plan.allocation.host_bytes);
+    space = f.space();
+    env.measure = [](size_t, double) {return Trial{{}, Stop::failure};};
+    CHECK(search(space, Mode::deep, env).stop == Stop::failure);
+    space = f.space();
+    env.measure = [](size_t i, double) {
+        auto s = sample(10);
+        if (i) s.output_hash[0] = 'b';
+        return Trial{s};
+    };
+    CHECK(search(space, Mode::deep, env).stop == Stop::conditions);
     space = f.space();
     for (auto& c : space.candidates) c.samples.assign(3, sample(100));
     space.candidates[1].samples = {sample(30),sample(40),sample(200)};
@@ -112,6 +124,15 @@ void search_policy() {
     CHECK(regret(Goal::generation, 90, 100) == 10 && regret(Goal::latency, 110, 100) == 10);
     CHECK(cost(space.candidates[0], sample(10), Goal::first) == 10);
     CHECK(cost(space.candidates[0], sample(10), Goal::responsive) > 20);
+    CHECK(cost(space.candidates[0], sample(10), Goal::efficiency) > 20);
+    space = f.space();
+    for (auto& c : space.candidates) c.samples.assign(3, sample(100));
+    space.candidates[1].samples.assign(3, sample(30));
+    for (auto& s : space.candidates[1].samples) { s.first_ms = 20; s.total_ms = 50; }
+    space.goal = Goal::generation;
+    CHECK(search(space, Mode::instant, {}).selected == 1);
+    space.goal = Goal::first;
+    CHECK(search(space, Mode::instant, {}).selected != 1);
 }
 
 void evidence() {

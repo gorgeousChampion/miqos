@@ -1,0 +1,223 @@
+#include "tuning.hpp"
+
+#include <algorithm>
+#include <iomanip>
+#include <iostream>
+
+namespace miqos::execution {
+namespace {
+using namespace std::chrono;
+using Clock = steady_clock;
+
+HardwareProfile fresh(const Options& o, const Request& r) {
+    auto result = detect_hardware(!r.limits.gpu.cap_bytes ? GpuProbe::passive :
+                                  o.telemetry ? GpuProbe::include_nvml : GpuProbe::windows);
+    if (auto* error = std::get_if<HardwareError>(&result))
+        throw std::runtime_error(error->message + " (Windows " + std::to_string(error->system_error) + ")");
+    return std::get<HardwareProfile>(std::move(result));
+}
+
+void describe(const opt::Candidate& c) {
+    const auto& k = c.plan.key;
+    std::cout << k.backend << ", " << k.threads << " threads, " << k.context << " context, "
+              << k.gpu_layers << " GPU blocks, " << k.cache << (k.cache_on_device ? " device KV" : " host KV")
+              << ", batch " << c.settings.batch << "/" << c.settings.micro
+              << ", flash " << (c.settings.flash ? "on" : "off") << ", affinity " << c.settings.affinity;
+    if (k.luid) std::cout << ", LUID " << *k.luid;
+}
+
+void explain_search(const opt::Space& space, const opt::Decision& result, double duration, bool details) {
+    const auto& c = space.candidates[result.selected];
+    std::cout << "Optimizing for " << opt::objective(space.goal) << ". ";
+    if (!result.observed) std::cout << "Using a hardware estimate. No conclusive comparison.";
+    else {
+        std::cout << (result.current && result.historical ? "New and saved" :
+                      result.current ? "Current" : "Saved") << " measurements, "
+                  << (result.noise > .2 ? "low" : "moderate") << " timing confidence. ";
+        if (result.selected) std::cout << "Selected a measured alternative within your limits.";
+        else std::cout << "Kept the initial plan.";
+    }
+    std::cout << " Search ended (" << opt::reason(result.stop) << ").\n";
+    if (space.excluded) std::cout << "Ruled out " << space.excluded
+        << " settings that exceeded the limits or did not meet the requirements.\n";
+    if (c.settings.flash) std::cout << "Using Flash Attention after matching the reference output.\n";
+    if (c.settings.affinity) std::cout << "Using a measured subset of CPU cores.\n";
+    if (!details) return;
+    std::cout << "Optimizer generated=" << space.generated << " hard_rejected=" << space.excluded
+              << " retained=" << space.candidates.size() << " attempts=" << result.attempts
+              << " evaluated=" << result.evaluated << " reused=" << result.reused
+              << " elapsed_ms=" << duration << " selected=" << result.selected;
+    if (result.observed) std::cout << " observed=" << *result.observed << " median_cost=" << result.median_cost
+        << " relative_range=" << result.noise << " improvement_pct=" << result.improvement;
+    std::cout << "\nSelected ";
+    describe(c);
+    std::cout << '\n';
+    for (size_t i = 0; i < space.candidates.size(); ++i) {
+        const auto& candidate = space.candidates[i];
+        if (i >= 8 && candidate.samples.empty()) continue;
+        std::cout << "Candidate " << i << " relative_cost=" << candidate.prediction << " ";
+        describe(candidate);
+        std::cout << '\n';
+        for (const auto& s : candidate.samples)
+            std::cout << "  " << (s.historical ? "saved" : "current") << " first_ms=" << s.first_ms
+                      << " total_ms=" << s.total_ms << " decode_ms=" << s.decode_ms
+                      << " tok_s=" << (s.output-1)*1000./s.decode_ms << " ws=" << s.ws << " local=" << s.local
+                      << " shared=" << s.shared << " commit=" << s.commit << " limit_min_mW=" << s.min_limit
+                      << " limit_max_mW=" << s.max_limit << " peak_mW=" << s.peak_power
+                      << " max_deciC=" << s.peak_temp << " min_MHz=" << s.min_clock << " max_MHz=" << s.max_clock << '\n';
+    }
+    for (const auto& rejected : space.rejected)
+        std::cout << "Excluded " << rejected.subject << ". " << rejected.reason << '\n';
+}
+
+bool fits(const HardwareProfile& h, const Request& r, const Plan& p) {
+    const auto resources = budget_resources(h, r.limits);
+    const auto& a = p.allocation;
+    if (!resources.fits(a) || h.cpu.physical_cores < p.key.threads ||
+        r.reserve_cores > h.cpu.physical_cores - p.key.threads) return false;
+    // Match the worker's private commit ceiling including WDDM backing.
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    if (!GlobalMemoryStatusEx(&status)) return false;
+    auto remaining = std::min<Bytes>(r.limits.ram.cap_bytes, status.ullAvailPageFile);
+    for (Bytes bytes : {a.host_bytes, a.local_bytes, a.non_local_bytes}) {
+        if (bytes > remaining) return false;
+        remaining -= bytes;
+    }
+    return true;
+}
+} // namespace
+
+int optimize(const HardwareProfile& hw, const Request& r, const Options& o, const Model& model, HANDLE file,
+             const Registry& registry, std::span<const Acceleration> proof, const Prepare& prepare,
+             const Cancel& cancelled, std::stop_token stop) {
+    const auto start = Clock::now();
+    const auto mode = o.optimization.mode;
+    const auto duration = o.optimization.seconds ? o.optimization.seconds : mode == opt::Mode::quick ? 30 : 120;
+    const auto deadline = start + seconds(duration);
+    const auto remaining = [&] { return std::chrono::duration<double,std::milli>(deadline - Clock::now()).count(); };
+    const auto elapsed = [&] { return std::chrono::duration<double,std::milli>(Clock::now() - start).count(); };
+    const auto abort = [&] { return cancelled() || (mode != opt::Mode::instant && remaining() <= 0); };
+    if (model.info.experts.value_or(0)) throw std::runtime_error("No verified expert placement adapter for this model.");
+    const auto length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, o.prompt.data(),
+                                           static_cast<int>(o.prompt.size()), nullptr, 0, nullptr, nullptr);
+    if (length <= 0 || length > 8192) throw std::runtime_error("Invalid or oversized prompt.");
+    const opt::Work work{static_cast<Count>(length), o.tokens};
+    auto space = opt::generate(hw, model, r, registry, proof, o.optimization.goal, work);
+    auto& list = space.candidates;
+    const auto before = list.size();
+    std::erase_if(list, [&](const auto& c) { return !fits(hw, r, c.plan); });
+    space.excluded += before - list.size();
+    if (list.empty()) {
+        for (const auto& e : space.rejected) std::cerr << e.subject << ". " << e.reason << '\n';
+        if (before) std::cerr << "Insufficient RAM or private commit allowance including graphics backing.\n";
+        else std::cerr << "No compatible plan meets the request. Check model, installed packages and limits.\n";
+        return 1;
+    }
+    if (mode != opt::Mode::instant)
+        std::cout << "Testing local configurations for up to " << duration << " seconds. Ctrl+C cancels.\n" << std::flush;
+    const auto history = open_history(o, hw, r, model, file, abort);
+    history.restore(space, hw, r.limits, abort);
+    if (o.persist && mode != opt::Mode::instant && history.identity.empty() && !abort())
+        std::cerr << "History unavailable. Measurements will last for this run only.\n";
+    bool save_enabled = !history.identity.empty();
+    auto measure = [&](size_t i, double) -> opt::Trial {
+        auto& c = list[i];
+        auto current = fresh(o, r);
+        if (cancelled()) return {{}, opt::Stop::cancelled};
+        if (remaining() <= 0) return {{}, opt::Stop::deadline};
+        if (!fits(current, r, c.plan)) return {{}, opt::Stop::failure};
+        if (current.ac_power != hw.ac_power || current.cpu.limit_mhz != hw.cpu.limit_mhz)
+            return {{}, opt::Stop::conditions};
+        auto j = prepare(current, c.plan, r);
+        j.trial = true;
+        j.settings = c.settings;
+        Observation trial{deadline, {}};
+        if (supervise(j, stop, nullptr, &trial, true)) {
+            if (cancelled()) return {{}, opt::Stop::cancelled};
+            if (trial.expired) return {{}, opt::Stop::deadline};
+            c.failed = true;
+            return {{}, opt::Stop::failure};
+        }
+        const auto& sample = trial.sample;
+        if (sample.peak_temp >= 800) throw std::runtime_error("Temperature stop. Wait for the system to cool.");
+        if (cancelled()) return {{}, opt::Stop::cancelled};
+        if (!opt::acceptable(c, sample, o.tokens)) {
+            if (o.details) std::cout << "Unranked trial " << i << " input=" << sample.input << " output="
+                << sample.output << " limit_min_mW=" << sample.min_limit << " limit_max_mW=" << sample.max_limit
+                << " max_deciC=" << sample.peak_temp << '\n';
+            return {sample, opt::Stop::conditions};
+        }
+        if (save_enabled && !history.save(c, sample)) {
+            save_enabled = false;
+            std::cerr << "Could not save calibration evidence. Continuing in memory.\n";
+        }
+        return {sample};
+    };
+    const auto decision = opt::search(space, mode, {remaining, cancelled, measure});
+    explain_search(space, decision, elapsed(), o.details);
+    if (cancelled() || decision.stop == opt::Stop::cancelled) return 1;
+    auto current = fresh(o, r);
+    // A measured peak can tighten the plan. A high-water mark cannot
+    // replace current availability, nor reduce any modeled component.
+    for (auto& c : list) {
+        auto& use = c.plan.allocation;
+        for (const auto& s : c.samples) {
+            use.host_bytes = std::max(use.host_bytes, s.ws);
+            use.local_bytes = std::max(use.local_bytes, s.local);
+            use.non_local_bytes = std::max(use.non_local_bytes, s.shared);
+        }
+    }
+    auto selected = decision.selected;
+    const auto& original = list[selected].plan;
+    const auto matches = [&](const opt::Candidate& candidate) {
+        const auto& p = candidate.plan;
+        return !candidate.failed && p.key.cache == original.key.cache && p.key.context == original.key.context &&
+               fits(current, r, p);
+    };
+    unsigned fallbacks = 0;
+    if (!matches(list[selected]) || (decision.observed && operating_identity(hw) != operating_identity(current))) {
+        const auto it = std::find_if(list.begin(), list.end(), [&](const auto& c) {
+            return c.settings == opt::Settings{} && matches(c);
+        });
+        if (it == list.end()) {
+            std::cerr << "No safe fallback remains under current conditions.\n";
+            return 1;
+        }
+        selected = it - list.begin();
+        ++fallbacks;
+        std::cout << "Conditions changed. Using a freshly checked estimate.\n";
+    }
+    auto launch = [&](const HardwareProfile& profile, const Request& policy, const opt::Candidate& c, Bytes* reduced) {
+        auto j = prepare(profile, c.plan, policy);
+        j.settings = c.settings;
+        std::cout << explain(c.plan, policy, o.details, true);
+        if (o.details) {
+            std::cout << "Execution fallbacks=" << fallbacks << " ";
+            describe(c);
+            std::cout << '\n';
+        }
+        std::cout << "Verifying engine and resources before loading...\n" << std::flush;
+        return cancelled() ? 1 : supervise(j, stop, reduced, nullptr, true);
+    };
+    const auto& chosen = list[selected];
+    Bytes reduced{};
+    const int code = launch(current, r, chosen, &reduced);
+    if (!code || !reduced || fallbacks || cancelled()) return code;
+    auto retry = r;
+    retry.require_gpu = true;
+    retry.context = retry.preferred_context = chosen.plan.key.context;
+    retry.limits.gpu.cap_bytes = std::min(reduced, r.limits.gpu.cap_bytes);
+    retry.max_gpu_blocks = chosen.plan.key.gpu_layers - 1;
+    current = fresh(o, retry);
+    auto lower = opt::generate(current, model, retry, registry, proof, o.optimization.goal, work);
+    for (const auto& c : lower.candidates) {
+        if (c.plan.target != chosen.plan.target || c.plan.key.luid != chosen.plan.key.luid ||
+            c.settings != opt::Settings{} || !matches(c) || !fits(current, retry, c.plan)) continue;
+        ++fallbacks;
+        std::cerr << "GPU allowance fell before loading. Retrying once with fewer GPU blocks.\n";
+        return launch(current, retry, c, nullptr);
+    }
+    return code;
+}
+} // namespace miqos::execution

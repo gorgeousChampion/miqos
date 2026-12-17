@@ -124,11 +124,11 @@ struct Api : Modules {
 #ifdef MIQOS_PROBE
     ENTRY(llama, llama_get_memory);
     ENTRY(llama, llama_memory_clear);
+#endif
     ENTRY(llama, llama_n_threads);
     ENTRY(llama, llama_n_threads_batch);
     ENTRY(llama, llama_n_batch);
     ENTRY(llama, llama_n_ubatch);
-#endif
     ENTRY(llama, llama_tokenize);
     ENTRY(llama, llama_vocab_n_tokens);
     ENTRY(llama, llama_vocab_is_eog);

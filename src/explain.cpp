@@ -11,14 +11,16 @@ std::string size(Bytes n) {
 }
 } // namespace
 
-std::string explain(const Plan& p, const Request& request, bool technical) {
+std::string explain(const Plan& p, const Request& request, bool technical, bool optimized) {
     const auto& k = p.key;
     const auto& use = p.allocation;
     const auto& c = p.costs;
     std::ostringstream out;
     out << p.model << " (" << p.quantization << ") with " << k.backend << '\n';
     out << p.evidence << '\n';
-    if (request.priority == Priority::quality)
+    if (optimized)
+        out << "The selected model, minimum context and resource reservations are preserved.\n";
+    else if (request.priority == Priority::quality)
         out << "Quality preference favors a full-precision cache, higher weight precision and more stored parameters.\n";
     else if (request.priority == Priority::speed)
         out << "Speed preference favors matched timings when available, then GPU placement as a rough guide.\n";
@@ -59,12 +61,15 @@ std::string explain(const Plan& p, const Request& request, bool technical) {
     out << "Requires " << p.dependency;
     if (p.dependency_download) out << " (about " << static_cast<double>(*p.dependency_download) / 1e6 << " MB if absent)";
     else out << " (download size unknown)";
-    out << ". Installation has not been checked.\n";
+    out << (optimized ? ".\n" : ". Installation has not been checked.\n");
     out << (p.status == Support::validated ? "Validated" : "Experimental")
-        << " plan. Confidence " << (p.status == Support::validated && p.measured ? "higher" :
-                                    p.measured ? "moderate" : "low") << ". ";
-    if (p.measured) out << "Matched " << p.measured->trials << " trials from " << p.measured->source << ".";
-    else out << "No matching speed measurements.";
+        << " plan.";
+    if (!optimized) {
+        out << " Confidence " << (p.status == Support::validated && p.measured ? "higher" :
+                                        p.measured ? "moderate" : "low") << ". ";
+        if (p.measured) out << "Matched " << p.measured->trials << " trials from " << p.measured->source << ".";
+        else out << "No matching speed measurements.";
+    }
     out << " Recheck budgets in the engine process before loading.\n";
     if (technical) {
         if (k.power.ac) out << "  Power " << (*k.power.ac ? "AC" : "battery") << '\n';

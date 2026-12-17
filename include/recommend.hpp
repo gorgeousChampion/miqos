@@ -165,6 +165,6 @@ struct Report {
                                const Request& request, const Registry& registry,
                                std::span<const Acceleration> acceleration = {},
                                const std::function<void(const Plan&)>& visit = {});
-[[nodiscard]] std::string explain(const Plan& plan, const Request& request, bool technical);
+[[nodiscard]] std::string explain(const Plan& plan, const Request& request, bool technical, bool optimized = false);
 
 } // namespace miqos::planning

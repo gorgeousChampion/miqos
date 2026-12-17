@@ -1,0 +1,20 @@
+#pragma once
+#include "session.hpp"
+
+namespace miqos::execution {
+namespace opt = optimization;
+using Prepare = std::function<Job(const HardwareProfile&, const Plan&, const Request&)>;
+using Cancel = std::function<bool()>;
+
+struct History {
+    std::filesystem::path directory;
+    std::string identity;
+    void restore(opt::Space&, const HardwareProfile&, const ResourcePolicy&, const Cancel&) const;
+    bool save(const opt::Candidate&, const opt::Sample&) const;
+};
+
+std::string operating_identity(const HardwareProfile&);
+History open_history(const Options&, const HardwareProfile&, const Request&, const Model&, HANDLE, const Cancel&);
+int optimize(const HardwareProfile&, const Request&, const Options&, const Model&, HANDLE,
+             const Registry&, std::span<const Acceleration>, const Prepare&, const Cancel&, std::stop_token);
+} // namespace miqos::execution

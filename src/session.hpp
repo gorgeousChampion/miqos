@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <memory>
 #include <stdexcept>
+#include <chrono>
 #ifdef MIQOS_PROBE
 #include "probe.hpp"
 #endif
@@ -25,6 +26,8 @@ struct AdapterIdentity {
 };
 
 struct Job {
+    optimization::Settings settings{};
+    bool trial{};
 #ifdef MIQOS_PROBE
     probe::Options probe_options;
 #endif
@@ -53,6 +56,7 @@ struct Metrics {
     Count gpu_samples{}, first_temp{}, last_temp{}, peak_temp{}, peak_power{}, limit_mw{};
     Count min_clock{}, max_clock{}, min_limit_mw{}, max_limit_mw{};
     int ac_start = -1, ac_end = -1;
+    char token_hash[65]{};
 };
 
 struct Channel {
@@ -61,6 +65,7 @@ struct Channel {
 #endif
     Job job;
     volatile LONG cancel{}, written{};
+    volatile LONG flash_confirmed{};
     char stream[256 * 1024]{};
     char error[512]{};
     char backend_error[768]{};
@@ -74,9 +79,16 @@ inline bool cancelled(Channel& c) {
     return InterlockedCompareExchange(&c.cancel, 0, 0) != 0;
 }
 void emit(Channel&, std::string_view);
-int supervise(const Job&, std::stop_token, Bytes* reduced_gpu_cap = nullptr);
+struct Observation {
+    std::chrono::steady_clock::time_point deadline;
+    optimization::Sample sample;
+    bool expired{};
+};
+int supervise(const Job&, std::stop_token, Bytes* reduced_gpu_cap = nullptr, Observation* trial = nullptr,
+              bool console_owned = false);
 int serve(std::wstring_view, void (*adapter)(Channel&));
-std::string digest(HANDLE file);
+std::string digest(HANDLE file, const std::function<bool()>& abort = {});
+std::string sha256(std::string_view);
 AdapterIdentity identify(const HardwareProfile&, const MemoryRequest&);
 void run_llama(Channel&);
 void validate(const Plan&, const planning::Request&, Count tokens);

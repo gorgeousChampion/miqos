@@ -11,11 +11,12 @@
 #include <cstdlib>
 #ifdef MIQOS_PROBE
 #include "session.hpp"
+#include "idle.hpp"
 
 static void idle_window(const char* phase) {
     if (miqos::execution::probe::number("MIQOS_IDLE", 0) == 1) {
         std::cerr << "\nIDLE " << phase << std::endl;
-        Sleep(5000);
+        idle_measure(phase);
     }
 }
 #endif
@@ -303,7 +304,11 @@ static void print_hardware(const HardwareProfile& profile) {
 
 static void usage() {
     std::cout << "miqos inspect <file.gguf>\n"
-                 "miqos run --engine-dir DIR --prompt TEXT [--backend cpu|vulkan|cuda] [--tokens N] [planning options] <file.gguf>\n"
+                 "miqos run --prompt TEXT --ram-mib N [--gpu-mib N] [options] <file.gguf>\n"
+                 "      --optimize instant|quick|deep [--seconds N] [--history DIR | --no-history]\n"
+                 "      --objective balanced|generation|first|latency|context|efficiency|responsive\n"
+                 "      Instant is the default. Quick and Deep may repeat the prompt locally before answering.\n"
+                 "      --engine-dir DIR [--backend cpu|vulkan|cuda] [--tokens N] [planning options]\n"
                  "      Raw completion, one conversation. Task completion is for the verified Stories fixture.\n"
                  "miqos recommend [options] <file.gguf> [more files...]\n"
                  "      --task chat|math|code|summary --priority balanced|quality|speed\n"
@@ -330,6 +335,9 @@ struct Command {
 };
 
 static bool parse_options(int argc, wchar_t** argv, Command& command) {
+    namespace opt = miqos::optimization;
+    auto& run = command.execution;
+    bool mode_set{}, goal_set{};
     auto& probe = command.probe;
     auto& request = command.request;
     auto& policy = request.limits;
@@ -341,6 +349,7 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
             if (option == L"--advanced") { request.advanced = true; continue; }
             if (option == L"--validated-only") { request.validated_only = true; continue; }
             if (option == L"--require-gpu") { request.require_gpu = true; continue; }
+            if (command.run && option == L"--no-history") { run.persist = false; continue; }
         }
         if (option == L"--live") {
             if (probe == GpuProbe::passive) probe = GpuProbe::windows;
@@ -352,7 +361,31 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
         }
         if (++i == argc) return false;
         const std::wstring_view value = argv[i];
+        if (command.run && option == L"--history" && !value.empty()) { run.history = value; continue; }
+        if (command.run && option == L"--optimize" && !mode_set) {
+            mode_set = true;
+            if (value == L"instant") run.optimization.mode = opt::Mode::instant;
+            else if (value == L"quick") run.optimization.mode = opt::Mode::quick;
+            else if (value == L"deep") run.optimization.mode = opt::Mode::deep;
+            else return false;
+            continue;
+        }
+        if (command.run && option == L"--objective" && !goal_set) {
+            goal_set = true;
+            auto& goal = run.optimization.goal;
+            if (value == L"balanced") goal = opt::Goal::balanced;
+            else if (value == L"generation") goal = opt::Goal::generation;
+            else if (value == L"first") goal = opt::Goal::first;
+            else if (value == L"latency") goal = opt::Goal::latency;
+            else if (value == L"context") goal = opt::Goal::context;
+            else if (value == L"efficiency") goal = opt::Goal::efficiency;
+            else if (value == L"responsive") goal = opt::Goal::responsive;
+            else return false;
+            continue;
+        }
         if (command.run && option == L"--backend") {
+            if (run.fixed_backend) return false;
+            run.fixed_backend = true;
             if (value == L"cpu") command.execution.target = planning::Target::cpu;
             else if (value == L"vulkan") command.execution.target = planning::Target::vulkan;
             else if (value == L"cuda") command.execution.target = planning::Target::cuda;
@@ -395,6 +428,9 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
         }
         if (command.recommend && amount <= std::numeric_limits<planning::Count>::max()) {
             const auto count = static_cast<planning::Count>(amount);
+            if (command.run && option == L"--seconds" && count && count <= 3600 && !run.optimization.seconds) {
+                run.optimization.seconds = count; continue;
+            }
             if (command.run && option == L"--tokens") { command.execution.tokens = count; continue; }
             if (option == L"--context") { request.context = count; continue; }
             if (option == L"--prefer-context") { request.preferred_context = count; continue; }
@@ -409,8 +445,23 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
         else if (option == L"--reserve-gpu-mib") policy.gpu.reserve_bytes = amount;
         else return false;
     }
-    if (command.run) return command.files.size() == 1 && !command.execution.engine.empty() &&
-        !command.execution.prompt.empty() && command.execution.tokens > 0 && command.execution.tokens <= 2048;
+    if (command.run) {
+#ifndef MIQOS_PROBE
+        run.automatic = mode_set || goal_set || !run.fixed_backend || run.engine.empty();
+#else
+        if (mode_set || goal_set) return false;
+        run.fixed_backend = true;
+#endif
+        if (!goal_set && request.priority == planning::Priority::speed) run.optimization.goal = opt::Goal::generation;
+        if (run.optimization.goal == opt::Goal::responsive) {
+            if (policy.responsiveness == miqos::Responsiveness::throughput) return false;
+            policy.responsiveness = miqos::Responsiveness::responsive;
+        }
+        return command.files.size() == 1 && (run.automatic || !run.engine.empty()) &&
+            !run.prompt.empty() && run.tokens && run.tokens <= 2048 && (run.persist || run.history.empty()) &&
+            (!run.optimization.seconds || run.optimization.mode != opt::Mode::instant) &&
+            (!goal_set || run.optimization.goal != opt::Goal::generation || run.tokens > 1);
+    }
     return !command.recommend || (!command.files.empty() && command.files.size() <= 32);
 }
 

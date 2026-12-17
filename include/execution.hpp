@@ -1,5 +1,5 @@
 #pragma once
-#include "recommend.hpp"
+#include "optimizer.hpp"
 #include <stop_token>
 
 namespace miqos::execution {
@@ -10,6 +10,10 @@ struct Options {
     std::uint32_t tokens = 64;
     planning::Target target = planning::Target::vulkan;
     bool telemetry = false, details = false;
+    bool automatic = false, fixed_backend = false;
+    optimization::Options optimization;
+    std::filesystem::path history;
+    bool persist = true;
 };
 
 // The command owns the console. No engine is loaded in this process.
