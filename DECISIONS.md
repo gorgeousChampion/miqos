@@ -221,3 +221,16 @@ transfer. Use private, disjoint seed histories. Require complete manual
 medians and separate power sensitivity from the descriptive AC results.
 Do not use resident server timing to rank cold workers or reuse training
 prompts from 013/014. Revisit with additional approved models and devices.
+
+## Probe response boundaries in 015
+
+Extend the 6C.2 asynchronous output rule to intermediate requests.
+In 3-cuda8 the last eight bytes of warm-up followed its timing marker.
+Splitting at that marker alone gave conflicting text hashes despite
+identical token IDs. Require identical full streams for identical
+sequences of token hashes. For conflicting splits accept only a unique
+observed split corroborated by all three text digests from a confirmed
+raw server session. Fail closed otherwise. Retain the original files.
+Tests in benchmarks/test_heldout.py cover delayed bytes, absent
+corroboration and changed streams. Revisit when the probe frames each
+answer separately. Shipping execution and the frozen criteria are unchanged.

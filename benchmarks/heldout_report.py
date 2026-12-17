@@ -127,8 +127,10 @@ def analyze():
         strict[name] = compare(groups, refs, True)
     distribution = {}
     for arm, target in p.TARGET.items():
-        results = [t[arm]["generation_tok_s_vs"][1] for t in tables.values() if "generation_tok_s_vs" in t.get(arm, {})]
-        distribution[arm] = dict(n=len(results), passes=sum(r <= target for r in results), range=summary(results))
+        sample = [t[arm] for t in tables.values() if "generation_tok_s_vs" in t.get(arm, {})]
+        results = [row["generation_tok_s_vs"][1] for row in sample]
+        distribution[arm] = dict(n=len(results), passes=sum(r <= target for r in results),
+                                 range=summary(results), wall=summary([row["wall_vs"][1] for row in sample]))
     series = defaultdict(list)
     for r in rows:
         if r["suite"] == "series" and r["status"] == "eligible":
