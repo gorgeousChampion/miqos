@@ -1,9 +1,12 @@
 # Miqos handoff
 
-6C.4 independent validation from 93a8fca. Preserve unrelated .gitignore,
-all prior builds and histories, and build/m6c4. See docs/benchmarks/015-plan.md. No production changes.
+6C.4 independent validation of 93a8fca. Protocol 1888549, cold runner
+89e4afd. Preserve .gitignore and tests/budget_test.cpp local edits, all
+histories and build evidence. No changes to production or frozen rules.
+CPU and GPU matrices complete. 1-ask-old failed at model load. Series
+complete and refusal confirmed. 10 offline tests passed. Resident setup
+could not identify a unique GPU in sandbox. Normal account passed identity
+checks and started 21 sessions via python -B benchmarks/heldout_resident.py.
+Resume only missing rows. Afterward screen for cap, regression and docs.
+PostToolUse delivery absent, keep explicit named checkpoints.
 Stop before 6D. No push.
-Plan 1888549. CPU 54/54 matched. Series 225 + 4 horizon deliveries matched.
-Refusal behaved correctly. Cold GPU loop in progress, resume python -B
-benchmarks/heldout.py gpu. No parallel launches. Then capped and resident,
-analysis, regression and independent report.
