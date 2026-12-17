@@ -1,7 +1,7 @@
 # Controlled llama.cpp inference on Windows
 
 Miqos runs a single bounded completion through its llama.cpp b13361 worker.
-The adapter covers CPU and single discrete Vulkan placements, including
+The adapter covers CPU and single discrete Vulkan or NVIDIA CUDA placements, including
 partial offload, with FP16 keys and values. Opt-in Q8_0 keys with FP16
 values were exercised on Qwen2 Vulkan. The profiles remain experimental.
 
@@ -15,6 +15,16 @@ verifies the headers and makes a local copy for the Windows x64 adapter.
 The build makes no network requests. The planner and inspector are
 available without engine assets. Configure with `-DMIQOS_LLAMA=OFF` to
 disable execution explicitly.
+
+For CUDA, `./scripts/fetch-llama.ps1 -Cuda` retrieves the official
+b13361 CUDA 12.4 package and its runtime archive, about 780 MB combined.
+Obtain consent for this download. The script keeps them under
+`build/engine-b13361-cuda`. The same SDK headers and Miqos binary serve
+both GPU backends. Use `--backend cuda --engine-dir build/engine-b13361-cuda`
+with the usual RAM and GPU caps. The CUDA worker loads only verified
+dependencies and matches CUDA's PCI identity to the selected Windows
+adapter. Without a usable GPU plan, a run may select CPU if the caller
+allows it. `--require-gpu` makes absent or failed GPU execution an error.
 
 ```powershell
 cmake -S . -B build/m5 -G "Visual Studio 17 2022" -A x64
@@ -40,7 +50,7 @@ identified by SHA-256. It leaves the regular model license policy in force.
   shell interprets the prompt, paths or generated text.
 - The worker locks and verifies DLLs before loading. It uses the system
   loader search for OS dependencies, checks required ABI exports, verifies
-  the CPU backend score and matches the selected Vulkan adapter to the
+  the CPU backend score and matches the selected GPU adapter to the
   installed backend's PCI address. It checks cache block sizes and reads
   the allocated context. It opens the engine stream through the release
   UCRT so both Miqos configurations can use the official release DLL.
