@@ -7,8 +7,10 @@ values were exercised on Qwen2 Vulkan. The profiles remain experimental.
 
 `run` defaults to [Instant selection](optimizer.md) across installed,
 verified packages. Specify both `--backend` and `--engine-dir` for the
-original manual path. Adding `--optimize` or `--objective` explicitly
-enables automatic selection within those restrictions.
+original manual path. Adding `--optimize`, `--objective` or `--requests`
+enables automatic selection within those restrictions. Quick and Deep
+skip new trials by default. Provide the expected number of identical
+requests to assess whether protected reuse can justify a comparison.
 
 ## Acquire and build
 

@@ -204,3 +204,10 @@ or incompatible power evidence and excessive temperature. A worker error
 disqualifies that configuration. Session changes stop trials. Revisit
 only with new operating-point evidence. Synthetic policy tests cover
 power shifts, stale budgets, early cost stops and verified incumbents.
+
+[014](docs/benchmarks/014-adaptive.md) exercised the alternate backend
+after an invalid CUDA observation. The 45-second search spent 22.6 s
+without a conclusion. Re-evaluate the time allowances and uncertainty
+on new workloads in 6C.4. Keep both 013 and 014 out of the independent
+test pool. Faster decode in development did not establish lower total
+time for short CPU deliveries.

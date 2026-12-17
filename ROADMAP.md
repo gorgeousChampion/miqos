@@ -9,7 +9,8 @@ CPU, discrete Vulkan and NVIDIA CUDA coverage. The competitive matrix
 is complete. 6B.2 verified the capped Qwen placement, reduced verification
 time and exercised opt-in calibration. 6C.1 added bounded automatic
 selection and local history. 6C.2 measured independent regret and verified
-the automatic 3500 MiB case. No scoring changes were made during validation.
+the automatic 3500 MiB case. 6C.3 separated cold and resident estimates,
+diversified candidates and bounded calibration by expected reuse.
 
 ## Repository audit, 16 December 2026
 
@@ -76,6 +77,8 @@ for the selection rules, safety boundaries and resource targets.
 | 6B.2. Hardware calibration | Verify Qwen partial with sufficient RAM, measure safe overhead reductions and run bounded calibration | [Benchmark 011](docs/benchmarks/011-calibration.md) covers two 3500 MiB successes, 15 startup trials, nine GPU and 12 CPU trials, matched idle windows, resume and 24/24 tests in both builds. Qwen CPU, battery and other machines remain unmeasured |
 | 6C.1 Automatic optimization | Implemented and smoke tested | [Instant, Quick and Deep](docs/optimizer.md) with live feasibility checks, bounded trials and protected history. [012](docs/benchmarks/012-optimizer.md) records corrections, memory limits and deferred coverage |
 | 6C.2 Independent evaluation | Complete on the Windows test laptop | [Frozen protocol](docs/benchmarks/013-plan.md) and [013](docs/benchmarks/013-validation.md) cover cold regret, calibration cost, resident comparisons and the automatic capped case. No matched win over default Ollama established |
+| 6C.3 Workload-aware correction and adaptive calibration | Implemented and development tested | [Stage costs and trial policy](docs/optimizer.md), [014](docs/benchmarks/014-adaptive.md). Benchmark 013 is now development data |
+| 6C.4 Independent evaluation | Pending owner direction | Freeze fresh workloads and independent references before assessing generalization and cost recovery |
 | 7. GUI and release | Provide a simple task-first interface, package separately from engines and models, document installation and licensing | Clean Windows 11 install and removal, end-to-end smoke tests, startup, idle CPU/RAM, unloaded VRAM and package size |
 
 Across steps 2–6, add vendor-specific probes only where they resolve an
