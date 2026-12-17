@@ -1,17 +1,28 @@
-﻿# Miqos handoff
+# Miqos handoff
 
-6C.1 resumed after interruption. Stop before 6C.2. Base 227341f, policy
-a590080 and runtime 83ca713. Preserve unrelated .gitignore edit, prior
-evidence and build/m6c1 including stories (13 observations), stories-final
-(11 observations), qwen, tree and idle*.log. The disjoint-range test and
-GPU host scoring correction are already implemented in the working tree.
-Release passed 26/26 (checked-Release-last.log). Updated Stories Deep chose
-8 threads, Instant restored 11 observations. The Qwen retry was not launched
-because automatic approval review hit a usage limit. No qwen-final files.
-Updated Qwen smoke and the targeted Release host test passed. Debug 26/26.
-Next commit verified refinements, verify checkpoint commands and finish
-the design, evidence report and handoff. No push.
+6C.1 complete on main. Stop here. Base 227341f, policy a590080,
+runtime 83ca713, GPU host work and variable timing corrections 8b63937.
+Release and Debug 26/26 plus targeted Release optimizer.policy for the
+additional host thread assertion. Stories Deep selected 8 threads and
+Instant reused all 11 new observations. Qwen Instant and Quick used
+Vulkan with 8 host threads. Quick excluded a power-variable trial.
+Keep all of build/m6c1, especially stories (original 13 observations),
+stories-final (11), qwen, qwen-final, tree, idle*.log and test logs.
+The 3500 MiB automatic Qwen case remains deferred at 4078 MiB available
+against the 5300 MiB screen. Preserve the separate 6B.2 capped result.
+Hook command drill passed including throttling (hook-check.log). Live
+event delivery unconfirmed. Continue explicit named checkpoints.
+See [design](docs/optimizer.md) and [evidence](docs/benchmarks/012-optimizer.md).
+Optional NVML exceeded the 30 MiB target in held probes. The earlier
+larger tree footprint remains unexplained. No independent regret result.
+Preserve the unrelated .gitignore change. No push.
 
-Updated Qwen Instant and Quick completed, automatic Vulkan 8 threads, 46 in / 32 out. Unstable 70.6-78.7 W trial discarded. Cap deferred by RAM screen. Added direct full offload thread regression. Next check targeted Release test and full Debug suite.
+When separately authorized for 6C.2, first freeze held-out feasible
+configurations and matched workloads, power and memory conditions for
+the independent reference. If the idle RAM screen passes, resume the
+missing cap case with the same Release executable, AC and model from 012.
+Completed case JSON files are skipped by the runner.
 
-Debug 26/26, no build warnings. 3449 MiB available. New cap run deferred. Preserve checked-Debug-last.log, checked-Release-last.log and host-test-last.log.
+```powershell
+python -B benchmarks/optimizer.py --model $model --suite qwen --out build/m6c1/qwen-final
+```

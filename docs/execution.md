@@ -5,6 +5,11 @@ The adapter covers CPU and single discrete Vulkan or NVIDIA CUDA placements, inc
 partial offload, with FP16 keys and values. Opt-in Q8_0 keys with FP16
 values were exercised on Qwen2 Vulkan. The profiles remain experimental.
 
+`run` defaults to [Instant selection](optimizer.md) across installed,
+verified packages. Specify both `--backend` and `--engine-dir` for the
+original manual path. Adding `--optimize` or `--objective` explicitly
+enables automatic selection within those restrictions.
+
 ## Acquire and build
 
 With download consent, run `./scripts/fetch-llama.ps1` from the checkout.
@@ -37,7 +42,8 @@ Use `--nvml` for optional NVIDIA telemetry. Omit the GPU cap and
 the prompt and requested reply. Execution accepts one local GGUF on a fixed
 drive and one sequence. It uses raw prompts, greedy decoding and a maximum
 of 2,048 output tokens. The adapter currently excludes multipart files,
-integrated GPU plans, MoE and Flash Attention profiles. The
+integrated GPU plans and MoE. Automatic Flash Attention trials are
+limited to full CUDA offload with standard FP16 device KV. The
 `--task completion` entry is reserved for the approved Stories fixture
 identified by SHA-256. It leaves the regular model license policy in force.
 
