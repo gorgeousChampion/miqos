@@ -185,3 +185,22 @@ shipping CLI launches one cold worker per answer. An explicit request
 count estimates opportunities for protected reuse, never a resident
 worker or permission for additional replies. Revisit with independent
 6C.4 evidence and a separately verified resident lifecycle.
+
+## Trial value and power compatibility · 6C.3
+
+Amends 6C.1 search and evidence handling. One exact request cannot
+recover a multi-worker comparison. Require an explicit reuse horizon,
+budget for three samples per configuration, and reconsider after each
+observation. Keep the prior worker deadline, trial ceilings and resource
+checks. Skip new history creation on an uneconomic miss, still restore
+matching records and stop spending after a persistence failure. Version
+the DPAPI payload to bind measured prompt, loading and startup times.
+No reuse of old records without these fields. Preserve the old buckets.
+
+013 accepted two GPU samples from eight attempts. Keep the +/-5% limit
+rule, require known GPU readings and intersect same-device ranges.
+Schedule alternatives ahead of one retry. Reject unlike outputs, missing
+or incompatible power evidence and excessive temperature. A worker error
+disqualifies that configuration. Session changes stop trials. Revisit
+only with new operating-point evidence. Synthetic policy tests cover
+power shifts, stale budgets, early cost stops and verified incumbents.

@@ -62,7 +62,7 @@ void diversify(Space&);
 Space generate(const HardwareProfile&, const Model&, const Request&, const Registry&,
                std::span<const Acceleration>, Goal, Work);
 
-enum class Stop { instant, complete, insignificant, deadline, cancelled, failure, conditions };
+enum class Stop { instant, complete, insignificant, deadline, cancelled, failure, conditions, cost, budget, resources };
 struct Decision {
     size_t selected{};
     std::optional<size_t> observed;
@@ -70,6 +70,8 @@ struct Decision {
     Stop stop = Stop::instant;
     double improvement{}, median_cost{}, noise{};
     bool historical{}, current{};
+    Count invalid{}, failures{}, retries{};
+    double comparison_ms{}, potential_ms{}, saving_ms{};
 };
 struct Trial {
     std::optional<Sample> sample;
@@ -82,7 +84,9 @@ struct Control {
     std::function<double()> remaining;
     std::function<bool()> cancelled;
     Measure measure;
+    std::function<void(const Candidate&, const Sample&)> record;
 };
+bool needs_new_history(const Space&, Mode, double remaining_ms);
 Decision search(Space&, Mode, const Control&);
 bool acceptable(const Candidate&, const Sample&, Count tokens);
 double cost(const Candidate&, const Sample&, Goal);

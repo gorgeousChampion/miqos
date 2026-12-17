@@ -306,7 +306,8 @@ static void usage() {
     std::cout << "miqos inspect <file.gguf>\n"
                  "miqos run --prompt TEXT --ram-mib N [--gpu-mib N] [options] <file.gguf>\n"
                  "      --optimize instant|quick|deep [--seconds N] [--history DIR | --no-history]\n"
-                 "      --objective balanced|generation|first|latency|context|efficiency|responsive\n"
+                 "      --objective balanced|generation|prefill|first|latency|context|efficiency|responsive\n"
+                 "      --requests N  Expected identical cold requests including this one (1 to 1000000)\n"
                  "      Instant is the default. Quick and Deep may repeat the prompt locally before answering.\n"
                  "      --engine-dir DIR [--backend cpu|vulkan|cuda] [--tokens N] [planning options]\n"
                  "      Raw completion, one conversation. Task completion is for the verified Stories fixture.\n"
@@ -337,7 +338,7 @@ struct Command {
 static bool parse_options(int argc, wchar_t** argv, Command& command) {
     namespace opt = miqos::optimization;
     auto& run = command.execution;
-    bool mode_set{}, goal_set{};
+    bool mode_set{}, goal_set{}, requests_set{};
     auto& probe = command.probe;
     auto& request = command.request;
     auto& policy = request.limits;
@@ -375,6 +376,7 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
             auto& goal = run.optimization.goal;
             if (value == L"balanced") goal = opt::Goal::balanced;
             else if (value == L"generation") goal = opt::Goal::generation;
+            else if (value == L"prefill") goal = opt::Goal::prefill;
             else if (value == L"first") goal = opt::Goal::first;
             else if (value == L"latency") goal = opt::Goal::latency;
             else if (value == L"context") goal = opt::Goal::context;
@@ -428,6 +430,11 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
         }
         if (command.recommend && amount <= std::numeric_limits<planning::Count>::max()) {
             const auto count = static_cast<planning::Count>(amount);
+            if (command.run && option == L"--requests" && count && count <= 1000000 && !requests_set) {
+                requests_set = true;
+                run.optimization.requests = count;
+                continue;
+            }
             if (command.run && option == L"--seconds" && count && count <= 3600 && !run.optimization.seconds) {
                 run.optimization.seconds = count; continue;
             }
@@ -447,9 +454,9 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
     }
     if (command.run) {
 #ifndef MIQOS_PROBE
-        run.automatic = mode_set || goal_set || !run.fixed_backend || run.engine.empty();
+        run.automatic = mode_set || goal_set || requests_set || !run.fixed_backend || run.engine.empty();
 #else
-        if (mode_set || goal_set) return false;
+        if (mode_set || goal_set || requests_set) return false;
         run.fixed_backend = true;
 #endif
         if (!goal_set && request.priority == planning::Priority::speed) run.optimization.goal = opt::Goal::generation;
@@ -460,6 +467,7 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
         return command.files.size() == 1 && (run.automatic || !run.engine.empty()) &&
             !run.prompt.empty() && run.tokens && run.tokens <= 2048 && (run.persist || run.history.empty()) &&
             (!run.optimization.seconds || run.optimization.mode != opt::Mode::instant) &&
+            (run.optimization.requests == 1 || run.persist) &&
             (!goal_set || run.optimization.goal != opt::Goal::generation || run.tokens > 1);
     }
     return !command.recommend || (!command.files.empty() && command.files.size() <= 32);

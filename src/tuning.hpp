@@ -14,7 +14,7 @@ struct History {
 };
 
 std::string operating_identity(const HardwareProfile&);
-History open_history(const Options&, const HardwareProfile&, const Request&, const Model&, HANDLE, const Cancel&);
+History open_history(const Options&, const HardwareProfile&, const Request&, const Model&, HANDLE, const Cancel&, bool);
 int optimize(const HardwareProfile&, const Request&, const Options&, const Model&, HANDLE,
              const Registry&, std::span<const Acceleration>, const Prepare&, const Cancel&, std::stop_token);
 } // namespace miqos::execution

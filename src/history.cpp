@@ -49,7 +49,8 @@ std::optional<opt::Sample> read_sample(const fs::path& path, const std::string& 
     opt::Sample s;
     if (!(in >> binding >> created >> s.first_ms >> s.total_ms >> s.decode_ms >> s.input >> s.output
           >> s.output_hash >> s.ws >> s.local >> s.shared >> s.commit >> s.min_limit >> s.max_limit
-          >> s.peak_temp >> s.peak_power >> s.min_clock >> s.max_clock >> s.ac_start >> s.ac_end)
+          >> s.peak_temp >> s.peak_power >> s.min_clock >> s.max_clock >> s.ac_start >> s.ac_end
+          >> s.prompt_ms >> s.load_ms >> s.init_ms)
         || !in.eof() || binding != id || created > timestamp() || created < timestamp() - 7*86400) return {};
     s.historical = true;
     return s;
@@ -74,7 +75,7 @@ std::string operating_identity(const HardwareProfile& h) {
 }
 
 History open_history(const Options& o, const HardwareProfile& hw, const Request& r, const Model& model,
-                     HANDLE file, const Cancel& abort) {
+                     HANDLE file, const Cancel& abort, bool create) {
     if (!o.persist || !hw.ac_power || !hw.cpu.max_mhz || !hw.cpu.limit_mhz) return {};
     auto root = o.history;
     if (root.empty()) {
@@ -86,17 +87,16 @@ History open_history(const Options& o, const HardwareProfile& hw, const Request&
     std::error_code ec;
     root = fs::absolute(root, ec);
     if (ec || GetDriveTypeW(root.root_path().c_str()) != DRIVE_FIXED) return {};
-    const bool instant = o.optimization.mode == opt::Mode::instant;
-    if (instant && !fs::is_directory(root, ec)) return {};
+    if (!create && !fs::is_directory(root, ec)) return {};
     std::ostringstream input;
-    input << "miqos-1 " << operating_identity(hw) << ' ' << int(r.task) << ' ' << int(r.priority)
+    input << "miqos-2 " << operating_identity(hw) << ' ' << int(r.task) << ' ' << int(r.priority)
           << ' ' << int(r.limits.responsiveness) << ' ' << r.limits.ram.cap_bytes << ' ' << r.limits.ram.reserve_bytes
           << ' ' << r.limits.gpu.cap_bytes << ' ' << r.limits.gpu.reserve_bytes << ' ' << r.reserve_cores
           << ' ' << o.tokens << ' ' << model.info.file_bytes << ' ' << o.telemetry << ' '
           << sha256({reinterpret_cast<const char*>(o.prompt.data()), o.prompt.size()*sizeof(wchar_t)});
     // Check the bucket first so an ordinary Instant miss never scans model weights.
     const auto bucket = root / sha256(input.str());
-    if (instant && (!fs::is_directory(bucket, ec) || fs::is_empty(bucket, ec) || ec)) return {};
+    if (!create && (!fs::is_directory(bucket, ec) || fs::is_empty(bucket, ec) || ec)) return {};
     wchar_t exe[32768]{};
     const auto n = GetModuleFileNameW(nullptr, exe, 32768);
     if (!n || n >= 32768) return {};
@@ -104,7 +104,7 @@ History open_history(const Options& o, const HardwareProfile& hw, const Request&
     const auto build = digest(binary.get(), abort);
     const auto revision = model.revision.empty() ? digest(file, abort) : model.revision;
     if (build.empty() || revision.empty()) return {};
-    if (!instant) fs::create_directories(bucket, ec);
+    if (create) fs::create_directories(bucket, ec);
     if (ec) return {};
     return {bucket, sha256(input.str() + " " + revision + " " + build)};
 }
@@ -141,7 +141,8 @@ bool History::save(const opt::Candidate& c, const opt::Sample& s) const {
         << ' ' << s.decode_ms << ' ' << s.input << ' ' << s.output << ' ' << s.output_hash
         << ' ' << s.ws << ' ' << s.local << ' ' << s.shared << ' ' << s.commit << ' ' << s.min_limit
         << ' ' << s.max_limit << ' ' << s.peak_temp << ' ' << s.peak_power << ' ' << s.min_clock
-        << ' ' << s.max_clock << ' ' << s.ac_start << ' ' << s.ac_end;
+        << ' ' << s.max_clock << ' ' << s.ac_start << ' ' << s.ac_end
+        << ' ' << s.prompt_ms << ' ' << s.load_ms << ' ' << s.init_ms;
     auto text = out.str();
     DATA_BLOB plain{static_cast<DWORD>(text.size()), reinterpret_cast<BYTE*>(text.data())};
     Blob sealed;

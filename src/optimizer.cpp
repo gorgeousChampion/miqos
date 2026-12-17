@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <tuple>
@@ -105,6 +106,13 @@ Forecast predict(const HardwareProfile& h, const Plan& p, Work w) {
     f.first = (w.resident ? 0 : cold) + answer;
     f.total = f.first + f.interval * (std::max(1u, w.tokens) - 1);
     f.trial = cold + answer + f.interval * (std::max(1u, w.tokens) - 1) + 30;
+    // Registry evidence carries whole cold timings only. Never infer
+    // prompt throughput by subtracting a model startup estimate.
+    if (!w.resident && p.measured) {
+        f.first = p.measured->median_first_token_us / 1000.;
+        f.total = p.measured->median_completion_us / 1000.;
+        f.trial = f.total + 30;
+    }
     return f;
 }
 
@@ -258,13 +266,14 @@ bool acceptable(const Candidate& c, const Sample& s, Count tokens) {
     if (!(s.first_ms > 0 && s.total_ms >= s.first_ms && s.total_ms <= 310000 &&
           s.decode_ms > 0 && s.decode_ms <= s.total_ms && s.input && s.output == tokens &&
           tokens < k.context && s.input <= k.context - tokens && s.ws && s.commit &&
+          s.prompt_ms > 0 && s.load_ms >= 0 && s.init_ms >= 0 &&
+          s.prompt_ms + s.load_ms + s.init_ms <= s.first_ms + .1 &&
           s.output_hash.size() == 64 && s.output_hash.find_first_not_of("0123456789abcdef") == std::string::npos))
         return false;
     const auto& power = k.power;
     if (!power.ac || s.ac_start != int(*power.ac) || s.ac_end != s.ac_start || s.peak_temp >= 800) return false;
     if (!k.luid) return !s.local && !s.shared && !s.max_limit && !s.min_limit;
-    if (!s.local || s.min_limit > s.max_limit) return false;
-    if (!power.gpu_limit_mw) return !s.max_limit && !s.historical;
+    if (!s.local || !s.peak_temp || s.min_limit > s.max_limit || !power.gpu_limit_mw) return false;
     const double limit = *power.gpu_limit_mw;
     return limit > 0 && s.min_limit >= .95 * limit && s.max_limit <= 1.05 * limit;
 }
@@ -280,12 +289,50 @@ Estimate estimate(const Candidate& c, Goal goal) {
     return {center, (scores.back() - scores.front()) / center, scores.front(), scores.back()};
 }
 
-bool comparable(const Sample& a, const Sample& b) {
+// The original +/-5% gate applies to every sample. A common device also
+// needs compatible ranges across repeats. Do not pool two disjoint regimes.
+bool comparable(const Sample& a, const Sample& b, bool same_device) {
     const auto thermal = [](Count t) { return t ? (t >= 700 ? 2 : 1) : 0; };
+    if (same_device && a.local && b.local &&
+        std::max(a.min_limit, b.min_limit) > std::min(a.max_limit, b.max_limit)) return false;
     return a.output_hash == b.output_hash && a.input == b.input && a.output == b.output &&
            a.ac_start == b.ac_start && (!a.local || !b.local || thermal(a.peak_temp) == thermal(b.peak_temp));
 }
+double trial_ms(const Candidate& c) {
+    // Charge the slowest observed launch when available. No conversion
+    // from objective-specific scores (e.g. memory-time) into wall time.
+    double observed{};
+    for (const auto& s : c.samples) observed = std::max(observed, s.total_ms);
+    return observed > 0 ? observed : c.forecast.trial;
+}
+
+double opportunity(const Candidate& c, Goal goal, Count tokens) {
+    const auto& f = c.forecast;
+    double time = goal == Goal::generation ? f.interval * (tokens - 1)
+        : goal == Goal::prefill ? f.prompt : goal == Goal::first ? f.first : f.total;
+    for (const auto& s : c.samples) {
+        double observed = goal == Goal::generation ? s.decode_ms
+            : goal == Goal::prefill ? s.prompt_ms : goal == Goal::first ? s.first_ms : s.total_ms;
+        time = std::min(time, observed);
+    }
+    return time;
+}
+
+bool powered(const Candidate& c) {
+    const auto& k = c.plan.key;
+    return k.power.ac && (!k.luid || k.power.gpu_limit_mw.value_or(0));
+}
 } // namespace
+
+bool needs_new_history(const Space& space, Mode mode, double remaining_ms) {
+    const auto& list = space.candidates;
+    if (space.work.resident || mode == Mode::instant || space.work.requests <= 1 ||
+        space.tokens < 2 || list.size() < 2 || !powered(list[0])) return false;
+    const auto potential = .25 * space.work.requests * opportunity(list[0], space.goal, space.tokens);
+    return std::any_of(list.begin() + 1, list.end(), [&](const Candidate& c) {
+        return powered(c) && 3 * (trial_ms(list[0]) + trial_ms(c)) <= std::min(remaining_ms, potential);
+    });
+}
 
 Decision search(Space& space, Mode mode, const Control& control) {
     auto& list = space.candidates;
@@ -295,12 +342,17 @@ Decision search(Space& space, Mode mode, const Control& control) {
         result.stop = why;
         return result;
     };
+    if (space.work.resident) return stop(Stop::instant); // no cross-lifecycle evidence
     auto eligible = [&](size_t i) {
         const auto& c = list[i];
-        return !c.failed && !c.samples.empty() && !list[0].samples.empty() &&
-            std::all_of(c.samples.begin(), c.samples.end(), [&](const Sample& s) {
-                return comparable(s, list[0].samples.front()) && comparable(s, c.samples.front());
-            });
+        if (c.failed || list[0].failed || c.samples.empty() || list[0].samples.empty()) return false;
+        for (const auto& s : c.samples) {
+            for (const auto& t : list[0].samples)
+                if (!comparable(s, t, c.plan.key.luid == list[0].plan.key.luid)) return false;
+            for (const auto& t : c.samples)
+                if (!comparable(s, t, true)) return false;
+        }
+        return true;
     };
     auto rank = [&] {
         if (!eligible(0) || list[0].samples.size() < 3) return;
@@ -311,7 +363,8 @@ Decision search(Space& space, Mode mode, const Control& control) {
             auto a = estimate(list[i], space.goal), b = estimate(list[winner], space.goal);
             if (a.median < estimate(list[best], space.goal).median) best = i;
             const double noise = std::max({.05, a.spread, b.spread});
-            const bool tie = std::abs(a.median / b.median - 1) <= .05;
+            const bool tie = std::abs(a.median / b.median - 1) <= .02 && b.spread <= .10 &&
+                             a.low <= b.high && b.low <= a.high;
             // Even widely varying costs can give a consistent ordering
             // when the worst challenger beats the best incumbent.
             if (a.high < .95 * b.low ||
@@ -324,7 +377,14 @@ Decision search(Space& space, Mode mode, const Control& control) {
         const auto chosen = estimate(list[winner], space.goal);
         result.median_cost = chosen.median;
         result.noise = chosen.spread;
-        result.improvement = 100 * (space.goal == Goal::generation ? initial.median / chosen.median - 1 :
+        result.saving_ms = 0;
+        if (winner) {
+            const auto base = estimate(list[0], Goal::latency);
+            const auto faster = estimate(list[winner], Goal::latency);
+            if (faster.high < .95 * base.low)
+                result.saving_ms = base.median - faster.median;
+        }
+        result.improvement = 100 * (space.goal == Goal::generation || space.goal == Goal::prefill ? initial.median / chosen.median - 1 :
                                     1 - chosen.median / initial.median);
         result.historical = result.current = false;
         for (const auto& s : list[winner].samples) {
@@ -339,52 +399,128 @@ Decision search(Space& space, Mode mode, const Control& control) {
     }
     rank();
     if (mode == Mode::instant || space.tokens < 2) return stop(Stop::instant);
-    const size_t limit = mode == Mode::quick ? 3 : 8;
-    std::vector<size_t> active;
-    for (size_t i = 0; i < list.size() && active.size() < limit; ++i) {
-        if (!i || list[i].prediction <= list.front().prediction * (mode == Mode::quick ? 1.6 : 3.))
+    const bool quick = mode == Mode::quick;
+    const size_t limit = quick ? 3 : 8;
+    const Count ceiling = quick ? 7 : 14;
+    if (!powered(list.front())) return stop(Stop::conditions);
+    std::vector<size_t> active{0};
+    // Recover partial work first. A completed comparison already contributes
+    // to rank() and needs no further launches.
+    for (bool resume : {true, false}) {
+        for (size_t i = 1; i < list.size() && active.size() < limit; ++i) {
+            const auto& c = list[i];
+            if (c.failed || !powered(c) || resume != !c.samples.empty() ||
+                (c.samples.size() == 3 && list[0].samples.size() == 3)) continue;
+            if (!resume && c.prediction > list[0].prediction * (quick ? 3. : 5.)) continue;
             active.push_back(i);
+        }
     }
     if (active.size() < 2) return stop(Stop::complete);
-    std::vector<bool> evaluated(list.size());
-    for (size_t pass = 1; pass <= 3; ++pass) {
+    auto needed = [&](size_t i) {
+        return double(3 - list[i].samples.size()) * trial_ms(list[i]);
+    };
+    // Cost the cheapest remaining complete comparison. Reserve the slots
+    // for it before spending a trial on an extra challenger.
+    auto affordable = [&](size_t next) {
+        const auto remaining = control.remaining();
+        if (control.cancelled()) return Stop::cancelled;
+        if (!(remaining > 0)) return Stop::deadline;
+        double minimum = std::numeric_limits<double>::infinity();
         for (auto i : active) {
+            if (!i || list[i].failed || (list[i].samples.size() == 3 && list[0].samples.size() == 3)) continue;
+            const bool extra = next && i != next;
+            const auto slots = 6 - list[0].samples.size() - list[i].samples.size() + extra;
+            if (slots + result.attempts > ceiling) continue;
+            minimum = std::min(minimum, needed(0) + needed(i) + (extra ? trial_ms(list[next]) : 0.));
+        }
+        const auto& incumbent = list[result.selected];
+        // A planning allowance, not a promised speedup. Less headroom
+        // after a measured comparison.
+        const double fraction = result.observed ? .10 : .25;
+        const double potential = opportunity(incumbent, space.goal, space.tokens)
+                               * space.work.requests * fraction;
+        if (!result.attempts) {
+            result.comparison_ms = minimum;
+            result.potential_ms = potential;
+        }
+        if (minimum > remaining) return Stop::budget;
+        if (space.work.requests <= 1 || minimum > potential) return Stop::cost;
+        return Stop::complete;
+    };
+    std::vector<bool> evaluated(list.size());
+    std::vector<Count> misses(list.size());
+    for (size_t pass = 1; pass <= 3; ++pass) {
+        auto queue = active;
+        for (size_t pos = 0; pos < queue.size(); ++pos) {
+            const auto i = queue[pos];
             auto& c = list[i];
-            if (c.samples.size() >= pass) continue;
-            if (control.cancelled()) return stop(Stop::cancelled);
+            if (c.failed || c.samples.size() >= pass) continue;
+            if (result.attempts >= ceiling) return stop(Stop::budget);
+            const auto gate = affordable(i);
+            if (gate != Stop::complete) {
+                if (i && (gate == Stop::budget || gate == Stop::cost) && affordable(0) == Stop::complete)
+                    continue;
+                return stop(gate);
+            }
             const auto remaining = control.remaining();
             if (!(remaining > 0)) return stop(Stop::deadline);
             ++result.attempts;
+            if (misses[i]) ++result.retries;
             const auto trial = control.measure(i, remaining);
             if (trial.sample && !evaluated[i]) {
                 evaluated[i] = true;
                 ++result.evaluated;
             }
-            if (trial.stop != Stop::complete) return stop(trial.stop);
-            if (!trial.sample || !acceptable(c, *trial.sample, space.tokens)) return stop(Stop::conditions);
-            c.samples.push_back(*trial.sample);
+            if (trial.stop == Stop::failure) {
+                ++result.failures;
+                c.failed = true;
+                if (!i) return stop(Stop::failure);
+                continue;
+            }
+            if (trial.stop != Stop::complete && trial.stop != Stop::conditions) return stop(trial.stop);
+            if (!trial.sample) return stop(Stop::conditions); // session-wide drift
+            const auto& s = *trial.sample;
+            const auto matches = [&](const Candidate& other) {
+                return std::all_of(other.samples.begin(), other.samples.end(), [&](const Sample& old) {
+                    return comparable(s, old, c.plan.key.luid == other.plan.key.luid);
+                });
+            };
+            if (trial.stop == Stop::conditions || !acceptable(c, s, space.tokens) ||
+                !matches(c) || !matches(list[0])) {
+                ++result.invalid;
+                if (s.peak_temp >= 800 || s.ac_start != s.ac_end || result.invalid >= 2)
+                    return stop(Stop::conditions);
+                // Sample another backend before one bounded retry. Do
+                // not mark an otherwise viable configuration unusable.
+                if (!misses[i]++) queue.push_back(i);
+                continue;
+            }
+            misses[i] = 0;
+            if (control.record) control.record(c, s);
+            c.samples.push_back(s);
             rank();
             if (!i && !eligible(i)) return stop(Stop::conditions);
         }
-        std::erase_if(active, [&](size_t i) { return !eligible(i); });
-        if (active.size() < 2) return stop(Stop::conditions);
+        std::erase_if(active, [&](size_t i) { return !eligible(i) || list[i].samples.size() < pass; });
+        if (active.size() < 2) return stop(result.failures ? Stop::failure : Stop::conditions);
         if (pass == 1) {
             std::stable_sort(active.begin() + 1, active.end(), [&](size_t a, size_t b) {
                 return estimate(list[a], space.goal).median < estimate(list[b], space.goal).median;
             });
-            active.resize(std::min<size_t>(active.size(), mode == Mode::quick ? 2 : 3));
+            active.resize(std::min<size_t>(active.size(), quick ? 2 : 3));
         }
         if (pass == 2 && std::all_of(active.begin() + 1, active.end(), [&](size_t i) {
-                return estimate(list[i], space.goal).median >= estimate(list[0], space.goal).median * .97 &&
-                       resource(list[i].plan) >= resource(list[0].plan);
+                return estimate(list[i], space.goal).median >= estimate(list[result.selected], space.goal).median * .97;
             })) return stop(Stop::insignificant);
-        std::reverse(active.begin() + 1, active.end());
     }
     return stop(Stop::complete);
 }
 
 std::string_view reason(Stop s) {
     switch (s) {
+    case Stop::cost: return "unlikely to recover calibration cost";
+    case Stop::budget: return "insufficient budget for a reliable comparison";
+    case Stop::resources: return "resource availability changed";
     case Stop::instant: return "no calibration";
     case Stop::complete: return "search complete";
     case Stop::insignificant: return "no material improvement";

@@ -293,6 +293,10 @@ int supervise(const Job& j, std::stop_token stop, Bytes* reduced_gpu_cap, Observ
                          std::string(s.token_hash, strnlen_s(s.token_hash, sizeof(s.token_hash))),
                          s.peak_ws, s.peak_local, s.peak_shared, s.peak_commit, s.min_limit_mw,
                          s.max_limit_mw, s.peak_temp, s.peak_power, s.min_clock, s.max_clock, s.ac_start, s.ac_end};
+        trial->sample.prompt_ms = s.prompt_ms;
+        trial->sample.load_ms = s.load_ms;
+        // Supervisor first includes the worker's load-to-first interval.
+        trial->sample.init_ms = std::max(0., trial->sample.first_ms - s.first_ms);
     } else if (j.tokens) report(c.stats, j);
     return std::cout.flush() ? 0 : 1;
 }

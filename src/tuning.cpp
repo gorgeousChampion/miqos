@@ -1,6 +1,7 @@
 #include "tuning.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <iomanip>
 #include <iostream>
 
@@ -26,6 +27,27 @@ void describe(const opt::Candidate& c) {
     if (k.luid) std::cout << ", LUID " << *k.luid;
 }
 
+// Outward-rounded scale hints, not measured confidence intervals.
+void band(const char* field, double value) {
+    if (value > 0 && std::isfinite(value))
+        std::cout << ' ' << field << '=' << std::exp2(std::floor(std::log2(value)) - 1)
+                  << ".." << std::exp2(std::ceil(std::log2(value)) + 1);
+}
+
+void forecast(const opt::Candidate& c) {
+    const auto& f = c.forecast;
+    std::cout << "  Cold heuristic (high uncertainty)";
+    band("init_ms", f.init);
+    band("load_ms", f.load);
+    band("prefill_tok_s", 1000. * f.inputs / f.prompt);
+    band("first_ms", f.first);
+    band("decode_tok_s", 1000. / f.interval);
+    band("total_ms", f.total);
+    const auto& m = c.plan.allocation;
+    std::cout << " host_bytes=" << m.host_bytes << " local_bytes=" << m.local_bytes
+              << " shared_bytes=" << m.non_local_bytes << '\n';
+}
+
 void explain_search(const opt::Space& space, const opt::Decision& result, double duration, bool details) {
     const auto& c = space.candidates[result.selected];
     std::cout << "Optimizing for " << opt::objective(space.goal) << ". ";
@@ -39,6 +61,15 @@ void explain_search(const opt::Space& space, const opt::Decision& result, double
         else std::cout << "Kept the initial plan.";
     }
     std::cout << " Search ended (" << opt::reason(result.stop) << ").\n";
+    if (!result.observed && space.goal == opt::Goal::generation && !c.plan.key.luid)
+        std::cout << "Thread selection accounts for memory bandwidth saturation and synchronization.\n";
+    else if (!result.observed && c.plan.key.luid)
+        std::cout << "The estimate includes backend startup, placement and work on the host.\n";
+    if (result.saving_ms > 0 && result.current && !result.historical)
+        std::cout << "Estimated search recovery after about " << std::ceil(duration / result.saving_ms)
+                  << " equivalent worker requests, excluding future lookup costs.\n";
+    else if (result.attempts)
+        std::cout << "Request-level break-even is unestablished.\n";
     if (space.excluded) std::cout << "Ruled out " << space.excluded
         << " settings that exceeded the limits or did not meet the requirements.\n";
     if (c.settings.flash) std::cout << "Using Flash Attention after matching the reference output.\n";
@@ -50,17 +81,24 @@ void explain_search(const opt::Space& space, const opt::Decision& result, double
               << " elapsed_ms=" << duration << " selected=" << result.selected;
     if (result.observed) std::cout << " observed=" << *result.observed << " median_cost=" << result.median_cost
         << " relative_range=" << result.noise << " improvement_pct=" << result.improvement;
+    std::cout << "\nCalibration expected_requests=" << space.work.requests
+              << " invalid=" << result.invalid << " failures=" << result.failures << " retries=" << result.retries;
+    band("comparison_ms", result.comparison_ms);
+    band("potential_saving_ms", result.potential_ms);
     std::cout << "\nSelected ";
     describe(c);
     std::cout << '\n';
     for (size_t i = 0; i < space.candidates.size(); ++i) {
         const auto& candidate = space.candidates[i];
         if (i >= 8 && candidate.samples.empty()) continue;
-        std::cout << "Candidate " << i << " relative_cost=" << candidate.prediction << " ";
+        std::cout << "Candidate " << i << " relative_cost="
+                  << std::round(100 * candidate.prediction / space.candidates.front().prediction) / 100 << " ";
         describe(candidate);
         std::cout << '\n';
+        forecast(candidate);
         for (const auto& s : candidate.samples)
             std::cout << "  " << (s.historical ? "saved" : "current") << " first_ms=" << s.first_ms
+                      << " init_ms=" << s.init_ms << " load_ms=" << s.load_ms << " prompt_ms=" << s.prompt_ms
                       << " total_ms=" << s.total_ms << " decode_ms=" << s.decode_ms
                       << " tok_s=" << (s.output-1)*1000./s.decode_ms << " ws=" << s.ws << " local=" << s.local
                       << " shared=" << s.shared << " commit=" << s.commit << " limit_min_mW=" << s.min_limit
@@ -103,11 +141,12 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
     const auto length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, o.prompt.data(),
                                            static_cast<int>(o.prompt.size()), nullptr, 0, nullptr, nullptr);
     if (length <= 0 || length > 8192) throw std::runtime_error("Invalid or oversized prompt.");
-    const opt::Work work{static_cast<Count>(length), o.tokens};
+    const opt::Work work{static_cast<Count>(length), o.tokens, o.optimization.requests};
     auto space = opt::generate(hw, model, r, registry, proof, o.optimization.goal, work);
     auto& list = space.candidates;
     const auto before = list.size();
     std::erase_if(list, [&](const auto& c) { return !fits(hw, r, c.plan); });
+    opt::diversify(space);
     space.excluded += before - list.size();
     if (list.empty()) {
         for (const auto& e : space.rejected) std::cerr << e.subject << ". " << e.reason << '\n';
@@ -115,19 +154,22 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         else std::cerr << "No compatible plan meets the request. Check model, installed packages and limits.\n";
         return 1;
     }
-    if (mode != opt::Mode::instant)
-        std::cout << "Testing local configurations for up to " << duration << " seconds. Ctrl+C cancels.\n" << std::flush;
-    const auto history = open_history(o, hw, r, model, file, abort);
+    if (mode != opt::Mode::instant && work.requests > 1)
+        std::cout << "Calibration budget " << duration << " seconds. Ctrl+C cancels.\n" << std::flush;
+    const bool create = opt::needs_new_history(space, mode, remaining());
+    const auto history = open_history(o, hw, r, model, file, abort, create);
     history.restore(space, hw, r.limits, abort);
-    if (o.persist && mode != opt::Mode::instant && history.identity.empty() && !abort())
-        std::cerr << "History unavailable. Measurements will last for this run only.\n";
+    if (create && history.identity.empty() && !abort()) {
+        std::cerr << "History unavailable. Cannot amortize trials across requests.\n";
+        space.work.requests = 1;
+    }
     bool save_enabled = !history.identity.empty();
     auto measure = [&](size_t i, double) -> opt::Trial {
         auto& c = list[i];
         auto current = fresh(o, r);
         if (cancelled()) return {{}, opt::Stop::cancelled};
         if (remaining() <= 0) return {{}, opt::Stop::deadline};
-        if (!fits(current, r, c.plan)) return {{}, opt::Stop::failure};
+        if (!fits(current, r, c.plan)) return {{}, opt::Stop::resources};
         if (current.ac_power != hw.ac_power || current.cpu.limit_mhz != hw.cpu.limit_mhz)
             return {{}, opt::Stop::conditions};
         auto j = prepare(current, c.plan, r);
@@ -149,13 +191,16 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
                 << " max_deciC=" << sample.peak_temp << '\n';
             return {sample, opt::Stop::conditions};
         }
-        if (save_enabled && !history.save(c, sample)) {
-            save_enabled = false;
-            std::cerr << "Could not save calibration evidence. Continuing in memory.\n";
-        }
         return {sample};
     };
-    const auto decision = opt::search(space, mode, {remaining, cancelled, measure});
+    auto record = [&](const opt::Candidate& c, const opt::Sample& sample) {
+        if (save_enabled && !history.save(c, sample)) {
+            save_enabled = false;
+            space.work.requests = 1;
+            std::cerr << "Could not save calibration evidence. No further trials.\n";
+        }
+    };
+    const auto decision = opt::search(space, mode, {remaining, cancelled, measure, record});
     explain_search(space, decision, elapsed(), o.details);
     if (cancelled() || decision.stop == opt::Stop::cancelled) return 1;
     auto current = fresh(o, r);

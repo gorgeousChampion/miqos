@@ -20,13 +20,14 @@ struct Fixture {
         hw.cpu.core_masks = {{0,240},{1,15}};
     }
     Space space(Goal goal = Goal::generation) {
-        return generate(hw, m, r, engines, proof, goal, {400, 16});
+        return generate(hw, m, r, engines, proof, goal, {400, 16, 100000});
     }
 };
 
 Sample sample(double score) {
     Sample s{10, 10 + score, score, 12, 16, std::string(64, 'a'), mib, 0, 0, mib};
     s.ac_start = s.ac_end = 1;
+    s.prompt_ms = 4;
     return s;
 }
 
@@ -113,6 +114,23 @@ void forecasts() {
     CHECK(std::abs(a.total - a.first - 31 * a.interval) < 1e-6);
     CHECK(predict(f.hw, p, {2000, 32}).prompt > a.prompt);
     CHECK(predict(f.hw, p, {200, 256}).total > a.total);
+    // Same abstract device, two APIs. Package startup and batched
+    // prompt capacity can favor different engines.
+    auto vk_plan = p;
+    vk_plan.target = Target::vulkan;
+    vk_plan.dependency_download = 20 * mib;
+    vk_plan.costs.device_weights = 1024 * mib;
+    auto compute_plan = vk_plan;
+    compute_plan.target = Target::cuda;
+    compute_plan.dependency_download = 500 * mib;
+    CHECK(predict(f.hw, vk_plan, {12, 4}).first < predict(f.hw, compute_plan, {12, 4}).first);
+    CHECK(predict(f.hw, vk_plan, {6000, 4}).prompt > predict(f.hw, compute_plan, {6000, 4}).prompt);
+    auto calibrated = vk_plan;
+    calibrated.measured = Calibration{};
+    calibrated.measured->median_first_token_us = 120000;
+    calibrated.measured->median_completion_us = 450000;
+    CHECK(predict(f.hw, calibrated, {12, 4}).total == 450);
+    CHECK(predict(f.hw, calibrated, {12, 4, 1, true}).total != 450);
     f.hw.gpu.adapters[0].memory.local = ProcessSegment{mib, 0};
     CHECK(f.space().candidates.empty());
 }
@@ -121,7 +139,7 @@ void search_policy() {
     Fixture f;
     auto space = f.space();
     int calls = 0;
-    Control env{[] { return 1000.; }, [] { return false; }, [&](size_t i, double) {
+    Control env{[] { return 10000.; }, [] { return false; }, [&](size_t i, double) {
         ++calls;
         return Trial{sample(i == 1 ? 60 : 100)};
     }};
@@ -183,11 +201,12 @@ void evidence() {
     auto c = f.space().candidates.front();
     auto s = sample(20);
     s.local = mib;
-    CHECK(acceptable(c, s, 16));
+    CHECK(!acceptable(c, s, 16)); // cannot establish a GPU operating point
     s.historical = true;
     CHECK(!acceptable(c, s, 16));
     c.plan.key.power.gpu_limit_mw = 80000;
     s.max_limit = s.min_limit = 80000;
+    s.peak_temp = 550;
     CHECK(acceptable(c, s, 16));
     s.min_limit = 55000;
     CHECK(!acceptable(c, s, 16));
@@ -201,6 +220,88 @@ void evidence() {
     s.output_hash = "bad";
     CHECK(!acceptable(c, s, 16));
 }
+
+void adaptation() {
+    Fixture f;
+    auto space = f.space();
+    Control env{[] { return 20000.; }, [] { return false; }, [](size_t i, double) {
+        return Trial{sample(i ? 50 : 100)};
+    }};
+    space.work.requests = 1;
+    CHECK(!needs_new_history(space, Mode::quick, 30000));
+    auto once = search(space, Mode::quick, env);
+    CHECK(!once.attempts && once.stop == Stop::cost);
+    space.work.requests = 100000;
+    CHECK(needs_new_history(space, Mode::quick, 30000));
+    CHECK(!needs_new_history(space, Mode::quick, 1));
+    auto brief = env;
+    brief.remaining = [] { return 10.; };
+    CHECK(search(space, Mode::quick, brief).stop == Stop::budget);
+    auto measured = search(space, Mode::quick, env);
+    CHECK(measured.selected && measured.saving_ms > 0);
+    auto verified = measured.selected;
+    for (auto& c : space.candidates) for (auto& s : c.samples) s.historical = true;
+    auto stopped = search(space, Mode::deep, brief);
+    CHECK(stopped.selected == verified && stopped.historical && !stopped.attempts);
+    for (auto& c : space.candidates) c.samples.assign(3, sample(100));
+    for (auto& s : space.candidates[1].samples) s.prompt_ms = 1;
+    space.goal = Goal::prefill;
+    CHECK(search(space, Mode::instant, {}).selected == 1);
+    CHECK(!search(space, Mode::deep, env).attempts);
+    space.work.resident = true;
+    CHECK(!search(space, Mode::instant, {}).reused);
+    space = f.space();
+    env.measure = [](size_t, double) { return Trial{{}, Stop::resources}; };
+    CHECK(search(space, Mode::quick, env).stop == Stop::resources);
+    space = f.space();
+    env.measure = [](size_t i, double) {
+        return i == 1 ? Trial{{}, Stop::failure} : Trial{sample(i ? 50 : 100)};
+    };
+    auto failed = search(space, Mode::deep, env);
+    CHECK(failed.failures == 1 && space.candidates[1].failed && failed.selected != 1);
+
+    f.r.require_gpu = true;
+    auto gpu = add_gpu(f.hw);
+    f.proof.push_back(gpu);
+    gpu.target = Target::cuda;
+    f.proof.push_back(gpu);
+    space = f.space();
+    CHECK(!search(space, Mode::quick, env).attempts);
+    f.hw.gpu.adapters.front().telemetry.enforced_mw = 90000;
+    space = f.space();
+    std::vector<size_t> visits;
+    Count stored{};
+    env.record = [&](const Candidate&, const Sample& s) {
+        CHECK(s.min_limit == 90000);
+        ++stored;
+    };
+    env.measure = [&](size_t i, double) {
+        visits.push_back(i);
+        auto s = sample(i ? 50 : 100);
+        s.peak_temp = 550;
+        s.local = mib;
+        s.min_limit = s.max_limit = 90000;
+        if (visits.size() == 1) s.min_limit = 70000;
+        return Trial{s};
+    };
+    auto retry = search(space, Mode::quick, env);
+    CHECK(retry.attempts <= 7 && retry.invalid == 1 && retry.retries == 1);
+    CHECK(visits[0] == 0 && visits[1] == 1 && space.candidates[0].plan.target != space.candidates[1].plan.target);
+    CHECK(retry.selected == 1 && !space.candidates[0].failed);
+    CHECK(stored == 6);
+    space = f.space();
+    env.measure = [](size_t, double) { return Trial{sample(100), Stop::conditions}; };
+    auto unstable = search(space, Mode::deep, env);
+    CHECK(!unstable.selected && unstable.attempts == 2 && unstable.invalid == 2 && !unstable.failures);
+    for (size_t i = 0; i < 2; ++i) {
+        auto s = sample(i ? 50 : 100);
+        s.peak_temp = 550;
+        s.local = mib;
+        s.min_limit = s.max_limit = i ? 88000 : 91000;
+        space.candidates[i].samples.assign(3, s);
+    }
+    CHECK(!search(space, Mode::instant, {}).selected); // disjoint, even inside 5%
+}
 }
 
 int main() {
@@ -209,6 +310,7 @@ int main() {
         forecasts();
         search_policy();
         evidence();
+        adaptation();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;
