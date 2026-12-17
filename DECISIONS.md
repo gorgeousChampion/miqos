@@ -234,3 +234,22 @@ raw server session. Fail closed otherwise. Retain the original files.
 Tests in benchmarks/test_heldout.py cover delayed bytes, absent
 corroboration and changed streams. Revisit when the probe frames each
 answer separately. Shipping execution and the frozen criteria are unchanged.
+
+## GPU history lookup and admission, 6C.5
+
+Amends 6C.3 power compatibility. In 015 the first two Ask seeds
+persisted two and one protected records, yet subsequent lookups finished
+before a full Qwen hash was plausible. Exact instantaneous enforced mW
+and a temperature bucket could hide the whole store. The old logs cannot
+identify which key field changed. The third seed saved nothing.
+
+Use version 3 bindings and retain the old namespace untouched. Match
+the host, driver, AC and CPU limits exactly. Check GPU conditions on
+each protected sample after lookup. Revalidate the original ±5% capture
+gate and current conditions. Small start-temperature shifts up to 5 °C
+within the same thermal class may qualify. Up to 10 °C and ±15% power
+drift may only raise projected trial cost. These conservative planning
+bounds are assumptions. Do not count such hints as hits, lower memory
+requirements or infer speed from idle clocks. Reject larger changes and
+missing readings. Revisit only with controlled operating-point evidence.
+See execution.isolation and benchmark 016.

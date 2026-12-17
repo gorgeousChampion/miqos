@@ -48,6 +48,7 @@ struct Candidate {
     std::vector<Sample> samples;
     bool failed{};
     Forecast forecast;
+    double trial_floor_ms{}; // conservative planning only, never a ranking sample
 };
 struct Space {
     std::vector<Candidate> candidates;

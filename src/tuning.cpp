@@ -158,7 +158,7 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         std::cout << "Calibration budget " << duration << " seconds. Ctrl+C cancels.\n" << std::flush;
     const bool create = opt::needs_new_history(space, mode, remaining());
     const auto history = open_history(o, hw, r, model, file, abort, create);
-    history.restore(space, hw, r.limits, abort);
+    history.restore(space, hw, r.limits, abort, o.details);
     if (create && history.identity.empty() && !abort()) {
         std::cerr << "History unavailable. Cannot amortize trials across requests.\n";
         space.work.requests = 1;
@@ -194,7 +194,7 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         return {sample};
     };
     auto record = [&](const opt::Candidate& c, const opt::Sample& sample) {
-        if (save_enabled && !history.save(c, sample)) {
+        if (save_enabled && !history.save(c, sample, hw)) {
             save_enabled = false;
             space.work.requests = 1;
             std::cerr << "Could not save calibration evidence. No further trials.\n";
@@ -222,7 +222,19 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
                fits(current, r, p);
     };
     unsigned fallbacks = 0;
-    if (!matches(list[selected]) || (decision.observed && operating_identity(hw) != operating_identity(current))) {
+    const auto still_valid = [&](const opt::Candidate& c) {
+        if (!c.plan.key.luid) return true;
+        for (const auto& g : hw.gpu.adapters) {
+            if (g.adapter_luid != c.plan.key.luid) continue;
+            return std::all_of(c.samples.begin(), c.samples.end(), [&](const auto& s) {
+                return classify(c, s, space.tokens, current, g.telemetry.enforced_mw.value_or(0),
+                                g.telemetry.temperature_deci_c.value_or(0)) == Evidence::strict;
+            });
+        }
+        return false;
+    };
+    if (!matches(list[selected]) || (decision.observed && (operating_identity(hw) != operating_identity(current)
+        || !still_valid(list[0]) || !still_valid(list[selected])))) {
         const auto it = std::find_if(list.begin(), list.end(), [&](const auto& c) {
             return c.settings == opt::Settings{} && matches(c);
         });

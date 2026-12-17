@@ -9,10 +9,14 @@ using Cancel = std::function<bool()>;
 struct History {
     std::filesystem::path directory;
     std::string identity;
-    void restore(opt::Space&, const HardwareProfile&, const ResourcePolicy&, const Cancel&) const;
-    bool save(const opt::Candidate&, const opt::Sample&) const;
+    std::string_view status = "unavailable";
+    void restore(opt::Space&, const HardwareProfile&, const ResourcePolicy&, const Cancel&, bool details) const;
+    bool save(const opt::Candidate&, const opt::Sample&, const HardwareProfile&) const;
 };
 
+enum class Evidence { strict, forecast, telemetry, thermal, power, invalid };
+Evidence classify(const opt::Candidate&, const opt::Sample&, Count tokens, const HardwareProfile&,
+                  Count start_limit, Count start_temp);
 std::string operating_identity(const HardwareProfile&);
 History open_history(const Options&, const HardwareProfile&, const Request&, const Model&, HANDLE, const Cancel&, bool);
 int optimize(const HardwareProfile&, const Request&, const Options&, const Model&, HANDLE,

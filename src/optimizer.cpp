@@ -303,7 +303,7 @@ double trial_ms(const Candidate& c) {
     // from objective-specific scores (e.g. memory-time) into wall time.
     double observed{};
     for (const auto& s : c.samples) observed = std::max(observed, s.total_ms);
-    return observed > 0 ? observed : c.forecast.trial;
+    return std::max({observed, c.forecast.trial, c.trial_floor_ms});
 }
 
 double opportunity(const Candidate& c, Goal goal, Count tokens) {
