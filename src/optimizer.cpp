@@ -322,13 +322,30 @@ bool powered(const Candidate& c) {
     const auto& k = c.plan.key;
     return k.power.ac && (!k.luid || k.power.gpu_limit_mw.value_or(0));
 }
+
+// Discount the speculative 25% opportunity for uncertain predictions.
+// Only remaining identical requests can repay a protected calibration.
+double headroom(const Candidate& c, Goal goal, bool compared) {
+    const auto noise = estimate(c, goal).spread;
+    return std::max(0., (compared ? .05 : .10) - noise);
+}
+
+double savings(const Space& space, const Candidate& c, double fraction) {
+    const auto per_request = fraction * opportunity(c, space.goal, space.tokens);
+    return std::max(0., per_request - space.work.lookup_ms) * (std::max(1u, space.work.requests) - 1);
+}
+
+bool explicit_deep(const Space& space, Mode mode) {
+    return mode == Mode::deep && space.work.force_calibration;
+}
 } // namespace
 
 bool needs_new_history(const Space& space, Mode mode, double remaining_ms) {
     const auto& list = space.candidates;
-    if (space.work.resident || mode == Mode::instant || space.work.requests <= 1 ||
+    if (space.work.resident || mode == Mode::instant ||
         space.tokens < 2 || list.size() < 2 || !powered(list[0])) return false;
-    const auto potential = .25 * space.work.requests * opportunity(list[0], space.goal, space.tokens);
+    const auto potential = explicit_deep(space, mode) ? remaining_ms
+        : savings(space, list[0], headroom(list[0], space.goal, false));
     return std::any_of(list.begin() + 1, list.end(), [&](const Candidate& c) {
         return powered(c) && 3 * (trial_ms(list[0]) + trial_ms(c)) <= std::min(remaining_ms, potential);
     });
@@ -358,20 +375,17 @@ Decision search(Space& space, Mode mode, const Control& control) {
         if (!eligible(0) || list[0].samples.size() < 3) return;
         const auto initial = estimate(list[0], space.goal);
         size_t winner = 0, best = 0;
+        bool compared = false;
         for (size_t i = 1; i < list.size(); ++i) {
             if (!eligible(i) || list[i].samples.size() < 3) continue;
+            compared = true;
             auto a = estimate(list[i], space.goal), b = estimate(list[winner], space.goal);
             if (a.median < estimate(list[best], space.goal).median) best = i;
-            const double noise = std::max({.05, a.spread, b.spread});
-            const bool tie = std::abs(a.median / b.median - 1) <= .02 && b.spread <= .10 &&
-                             a.low <= b.high && b.low <= a.high;
-            // Even widely varying costs can give a consistent ordering
-            // when the worst challenger beats the best incumbent.
-            if (a.high < .95 * b.low ||
-                (a.median < b.median * (1 - noise) && a.spread <= .20) ||
-                (tie && a.median <= initial.median * 1.05 && a.spread <= .10 && a.spread <= b.spread + .02 &&
-                 resource(list[i].plan) < resource(list[winner].plan))) winner = i;
+            // Keep the incumbent on overlapping ranges, including memory
+            // ties. Efficiency already accounts for memory in its score.
+            if (a.high < .95 * b.low) winner = i;
         }
+        if (!compared) return;
         result.selected = winner;
         result.observed = best;
         const auto chosen = estimate(list[winner], space.goal);
@@ -434,17 +448,11 @@ Decision search(Space& space, Mode mode, const Control& control) {
             minimum = std::min(minimum, needed(0) + needed(i) + (extra ? trial_ms(list[next]) : 0.));
         }
         const auto& incumbent = list[result.selected];
-        // A planning allowance, not a promised speedup. Less headroom
-        // after a measured comparison.
-        const double fraction = result.observed ? .10 : .25;
-        const double potential = opportunity(incumbent, space.goal, space.tokens)
-                               * space.work.requests * fraction;
-        if (!result.attempts) {
-            result.comparison_ms = minimum;
-            result.potential_ms = potential;
-        }
+        result.benefit_fraction = headroom(incumbent, space.goal, result.observed.has_value());
+        result.potential_ms = savings(space, incumbent, result.benefit_fraction);
+        result.comparison_ms = minimum + (control.spent ? control.spent() : 0.);
         if (minimum > remaining) return Stop::budget;
-        if (space.work.requests <= 1 || minimum > potential) return Stop::cost;
+        if (!explicit_deep(space, mode) && result.comparison_ms > result.potential_ms) return Stop::cost;
         return Stop::complete;
     };
     std::vector<bool> evaluated(list.size());

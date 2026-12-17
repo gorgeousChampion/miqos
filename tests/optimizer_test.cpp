@@ -162,8 +162,7 @@ void search_policy() {
     space = f.space();
     env.measure = [](size_t i, double) {return Trial{sample(i ? 99 : 100)};};
     auto tie = search(space, Mode::quick, env);
-    CHECK(tie.selected == 0 || space.candidates[tie.selected].plan.allocation.host_bytes <
-                               space.candidates[0].plan.allocation.host_bytes);
+    CHECK(tie.selected == 0);
     space = f.space();
     env.measure = [](size_t, double) {return Trial{{}, Stop::failure};};
     CHECK(search(space, Mode::deep, env).stop == Stop::failure);
@@ -180,6 +179,8 @@ void search_policy() {
     CHECK(search(space, Mode::instant, {}).selected != 1);
     space.candidates[1].samples = {sample(30),sample(40),sample(69)};
     CHECK(search(space, Mode::instant, {}).selected == 1);
+    space.candidates[1].samples = {sample(83),sample(84),sample(96)};
+    CHECK(search(space, Mode::instant, {}).selected == 0); // even a large median gain needs separation
     CHECK(regret(Goal::generation, 90, 100) == 10 && regret(Goal::latency, 110, 100) == 10);
     CHECK(cost(space.candidates[0], sample(10), Goal::first) == 10);
     CHECK(cost(space.candidates[0], sample(10), Goal::responsive) > 20);
@@ -231,6 +232,22 @@ void adaptation() {
     CHECK(!needs_new_history(space, Mode::quick, 30000));
     auto once = search(space, Mode::quick, env);
     CHECK(!once.attempts && once.stop == Stop::cost);
+    space.work.force_calibration = true;
+    CHECK(!needs_new_history(space, Mode::quick, 30000));
+    CHECK(needs_new_history(space, Mode::deep, 30000));
+    CHECK(!needs_new_history(space, Mode::deep, 1));
+    CHECK(search(space, Mode::deep, env).selected == 1);
+    space = f.space();
+    space.work.lookup_ms = 1e6;
+    CHECK(!needs_new_history(space, Mode::quick, 30000));
+    CHECK(search(space, Mode::deep, env).stop == Stop::cost);
+    space.work.lookup_ms = 0;
+    space.candidates[0].trial_floor_ms = 1e6;
+    CHECK(search(space, Mode::deep, env).stop == Stop::budget);
+    space = f.space();
+    auto expensive = env;
+    expensive.spent = [] { return 1e9; };
+    CHECK(search(space, Mode::deep, expensive).stop == Stop::cost);
     space.work.requests = 100000;
     CHECK(needs_new_history(space, Mode::quick, 30000));
     CHECK(!needs_new_history(space, Mode::quick, 1));

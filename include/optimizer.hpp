@@ -11,11 +11,14 @@ struct Options {
     Goal goal = Goal::balanced;
     Count seconds{}; // zero selects the mode default
     Count requests = 1;
+    bool force_calibration{};
 };
 struct Work {
     Count prompt_bytes{}, tokens{};
     Count requests = 1; // including this request
     bool resident{}; // planning only, no loaded-model execution in the CLI
+    bool force_calibration{};
+    double lookup_ms{};
 };
 struct Forecast {
     // Nominal milliseconds for ranking. Report broad ranges, never point timings.
@@ -73,6 +76,7 @@ struct Decision {
     bool historical{}, current{};
     Count invalid{}, failures{}, retries{};
     double comparison_ms{}, potential_ms{}, saving_ms{};
+    double benefit_fraction{};
 };
 struct Trial {
     std::optional<Sample> sample;
@@ -86,6 +90,7 @@ struct Control {
     std::function<bool()> cancelled;
     Measure measure;
     std::function<void(const Candidate&, const Sample&)> record;
+    std::function<double()> spent;
 };
 bool needs_new_history(const Space&, Mode, double remaining_ms);
 Decision search(Space&, Mode, const Control&);

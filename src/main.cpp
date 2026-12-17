@@ -308,6 +308,7 @@ static void usage() {
                  "      --optimize instant|quick|deep [--seconds N] [--history DIR | --no-history]\n"
                  "      --objective balanced|generation|prefill|first|latency|context|efficiency|responsive\n"
                  "      --requests N  Expected identical cold requests including this one (1 to 1000000)\n"
+                 "      --force-calibration  Deep only, waive payback check within the time budget\n"
                  "      Instant is the default. Quick and Deep may repeat the prompt locally before answering.\n"
                  "      --engine-dir DIR [--backend cpu|vulkan|cuda] [--tokens N] [planning options]\n"
                  "      Raw completion, one conversation. Task completion is for the verified Stories fixture.\n"
@@ -351,6 +352,10 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
             if (option == L"--validated-only") { request.validated_only = true; continue; }
             if (option == L"--require-gpu") { request.require_gpu = true; continue; }
             if (command.run && option == L"--no-history") { run.persist = false; continue; }
+            if (command.run && option == L"--force-calibration" && !run.optimization.force_calibration) {
+                run.optimization.force_calibration = true;
+                continue;
+            }
         }
         if (option == L"--live") {
             if (probe == GpuProbe::passive) probe = GpuProbe::windows;
@@ -468,6 +473,7 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
             !run.prompt.empty() && run.tokens && run.tokens <= 2048 && (run.persist || run.history.empty()) &&
             (!run.optimization.seconds || run.optimization.mode != opt::Mode::instant) &&
             (run.optimization.requests == 1 || run.persist) &&
+            (!run.optimization.force_calibration || (run.optimization.mode == opt::Mode::deep && run.persist)) &&
             (!goal_set || run.optimization.goal != opt::Goal::generation || run.tokens > 1);
     }
     return !command.recommend || (!command.files.empty() && command.files.size() <= 32);

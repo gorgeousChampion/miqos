@@ -82,9 +82,14 @@ void explain_search(const opt::Space& space, const opt::Decision& result, double
     if (result.observed) std::cout << " observed=" << *result.observed << " median_cost=" << result.median_cost
         << " relative_range=" << result.noise << " improvement_pct=" << result.improvement;
     std::cout << "\nCalibration expected_requests=" << space.work.requests
-              << " invalid=" << result.invalid << " failures=" << result.failures << " retries=" << result.retries;
+              << " invalid=" << result.invalid << " failures=" << result.failures << " retries=" << result.retries
+              << " explicit=" << space.work.force_calibration
+              << " remaining_requests=" << (space.work.requests - 1)
+              << " lookup_ms=" << space.work.lookup_ms
+              << " opportunity_pct=" << result.benefit_fraction * 100;
     band("comparison_ms", result.comparison_ms);
     band("potential_saving_ms", result.potential_ms);
+    if (result.reused) std::cout << " comparison=" << (result.observed ? "verified" : "insufficient-or-incomparable");
     std::cout << "\nSelected ";
     describe(c);
     std::cout << '\n';
@@ -141,7 +146,8 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
     const auto length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, o.prompt.data(),
                                            static_cast<int>(o.prompt.size()), nullptr, 0, nullptr, nullptr);
     if (length <= 0 || length > 8192) throw std::runtime_error("Invalid or oversized prompt.");
-    const opt::Work work{static_cast<Count>(length), o.tokens, o.optimization.requests};
+    const opt::Work work{static_cast<Count>(length), o.tokens, o.optimization.requests, false,
+                         o.optimization.force_calibration};
     auto space = opt::generate(hw, model, r, registry, proof, o.optimization.goal, work);
     auto& list = space.candidates;
     const auto before = list.size();
@@ -154,14 +160,17 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         else std::cerr << "No compatible plan meets the request. Check model, installed packages and limits.\n";
         return 1;
     }
-    if (mode != opt::Mode::instant && work.requests > 1)
+    if (mode != opt::Mode::instant && (work.requests > 1 || work.force_calibration))
         std::cout << "Calibration budget " << duration << " seconds. Ctrl+C cancels.\n" << std::flush;
     const bool create = opt::needs_new_history(space, mode, remaining());
+    const auto lookup = elapsed();
     const auto history = open_history(o, hw, r, model, file, abort, create);
     history.restore(space, hw, r.limits, abort, o.details);
+    space.work.lookup_ms = elapsed() - lookup;
     if (create && history.identity.empty() && !abort()) {
         std::cerr << "History unavailable. Cannot amortize trials across requests.\n";
         space.work.requests = 1;
+        space.work.force_calibration = false;
     }
     bool save_enabled = !history.identity.empty();
     auto measure = [&](size_t i, double) -> opt::Trial {
@@ -197,10 +206,11 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         if (save_enabled && !history.save(c, sample, hw)) {
             save_enabled = false;
             space.work.requests = 1;
+            space.work.force_calibration = false;
             std::cerr << "Could not save calibration evidence. No further trials.\n";
         }
     };
-    const auto decision = opt::search(space, mode, {remaining, cancelled, measure, record});
+    const auto decision = opt::search(space, mode, {remaining, cancelled, measure, record, elapsed});
     explain_search(space, decision, elapsed(), o.details);
     if (cancelled() || decision.stop == opt::Stop::cancelled) return 1;
     auto current = fresh(o, r);

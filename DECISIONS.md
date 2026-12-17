@@ -253,3 +253,18 @@ bounds are assumptions. Do not count such hints as hits, lower memory
 requirements or infer speed from idle clocks. Reject larger changes and
 missing readings. Revisit only with controlled operating-point evidence.
 See execution.isolation and benchmark 016.
+
+## Cost and incumbent protection, 6C.5
+
+Supersedes the 6C.3 opportunity fractions and median-only or memory
+tie promotions. All 225 deliveries in 015 made zero calibration attempts.
+A shorter median for those blocks could not repay a search. The long
+horizon Story lookup sometimes selected a different thread count for
+decode, while request time included lookup and startup. Charge remaining
+requests for lookup, include search elapsed and bound speculative gains
+by 10% less observed spread (5% after a comparison). Preserve the
+incumbent unless three compatible observations per arm separate by
+more than 5% on the requested objective. Keep an explicit Deep payback
+override for deliberate experiments. Deadlines, safety, diminishing
+returns and the evidence standard still apply. Revisit these assumptions
+with paired measurements on new workloads. See optimizer.policy.
