@@ -1,0 +1,38 @@
+{
+  "description": "Save Miqos repository and artifact metadata locally.",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe -NoProfile -NonInteractive -Command \"& (Join-Path (git --no-optional-locks rev-parse --show-toplevel) 'scripts/checkpoint.ps1') -Event PostToolUse\"",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe -NoProfile -NonInteractive -Command \"& (Join-Path (git --no-optional-locks rev-parse --show-toplevel) 'scripts/checkpoint.ps1') -Event PreCompact\"",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe -NoProfile -NonInteractive -Command \"& (Join-Path (git --no-optional-locks rev-parse --show-toplevel) 'scripts/checkpoint.ps1') -Event Stop\"",
+            "timeout": 8
+          }
+        ]
+      }
+    ]
+  }
+}

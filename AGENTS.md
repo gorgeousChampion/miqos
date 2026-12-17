@@ -1,5 +1,28 @@
 # Working on Miqos
 
+Read [HANDOFF.md](HANDOFF.md) at the start of every session. Compare its
+next action with Git status and the latest local checkpoint. Repeat a
+completed step only when the evidence is stale, the code changed, or the
+handoff records a reason to rerun it.
+
+## Interruption recovery
+
+- Update HANDOFF.md after each meaningful implementation, debugging,
+  testing, or benchmark checkpoint. Update it before expensive operations
+  and before context compaction when supported. Keep the current state,
+  evidence, blockers, remaining acceptance criteria and exact next action
+  concise. Replace stale details.
+- Run `./scripts/checkpoint.ps1` at those checkpoints. Use `-Label <name>`
+  to keep a named snapshot and `-Artifact <relative paths>` to reference
+  additional evidence. Keep test and benchmark outputs in the ignored
+  build tree across interruptions. Use distinct output paths for new runs
+  and copy logs that CTest would overwrite before rerunning it.
+- Commit coherent, verified changes incrementally. Stage only the intended
+  files. Keep credentials, model weights, downloaded engine binaries and
+  unrelated local edits out of commits. The script never stages or commits.
+- See [recovery workflow](docs/recovery.md) for ignored snapshots and
+  project-local Codex hooks. Maintain the handoff even when hooks are active.
+
 Read [SPECIFICATION.md](SPECIFICATION.md) for the product contract and
 [ROADMAP.md](ROADMAP.md) for the audit, sequence and current milestone.
 
@@ -54,6 +77,14 @@ the system Vulkan runtime. Do not infer engine support from enumeration.
 See [recommendations](docs/recommendations.md) for policy and capability
 evidence, and [benchmark 007](docs/benchmarks/007-planning.md) for the
 test-only `recommend_benchmark`. Keep synthetic calibration data in tests.
+
+For execution, read [controlled inference](docs/execution.md). With owner
+consent, `scripts/fetch-llama.ps1` acquires the pinned engine and SDK
+locally. Reconfigure CMake after acquisition. The regular build never
+downloads anything. Use `-DMIQOS_LLAMA=OFF` for an explicit offline build.
+Pass `-DMIQOS_STORIES:FILEPATH=<absolute path>` to add the real CPU and
+tamper-rejection checks. Never commit SDKs, engines, model files or prompts
+from personal use. See [benchmark 008](docs/benchmarks/008-execution.md).
 
 ## Engineering constraints
 
