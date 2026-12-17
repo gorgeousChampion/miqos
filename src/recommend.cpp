@@ -65,6 +65,7 @@ struct Search {
     Resources resources;
     Count threads;
     Report report;
+    const std::function<void(const Plan&)>& visit;
 
     void reject(std::string subject, std::string reason, Support status = Support::unknown) {
         report.rejected.push_back({std::move(subject), std::move(reason), status});
@@ -255,9 +256,10 @@ struct Search {
                                 reason = "Memory estimate overflow.";
                                 continue;
                             }
-                            if (feasible(candidate, gpu, reason, &pressure) &&
-                                (!best || preferred(candidate, *best, request)))
-                                best = std::move(candidate);
+                            if (feasible(candidate, gpu, reason, &pressure)) {
+                                if (visit) visit(candidate);
+                                if (!best || preferred(candidate, *best, request)) best = std::move(candidate);
+                            }
                         }
                     }
                 }
@@ -325,8 +327,10 @@ struct Search {
             p.advanced = e.advanced;
             p.moe = e.moe;
             std::string reason;
-            if (feasible(p, gpu, reason)) report.plans.push_back(std::move(p));
-            else reject(subject, reason);
+            if (feasible(p, gpu, reason)) {
+                if (visit) visit(p);
+                report.plans.push_back(std::move(p));
+            } else reject(subject, reason);
         }
         if (!found) reject(engine.id, "No matching external model pack, device and workload evidence.");
     }
@@ -335,10 +339,10 @@ struct Search {
 
 Report recommend(const HardwareProfile& hardware, std::span<const Model> models,
                  const Request& request, const Registry& registry,
-                 std::span<const Acceleration> acceleration) {
+                 std::span<const Acceleration> acceleration, const std::function<void(const Plan&)>& visit) {
     const auto& cpu = hardware.cpu;
     Search s{hardware, request, registry, acceleration,
-             budget_resources(hardware, request.limits), 0, {}};
+             budget_resources(hardware, request.limits), 0, {}, visit};
     if (!request.context || request.context > 1048576 || !request.sequences || request.sequences > 64 ||
         request.preferred_context > 1048576 ||
         (request.preferred_context && request.preferred_context < request.context)) {

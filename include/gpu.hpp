@@ -64,6 +64,7 @@ struct GpuInfo {
     std::optional<bool> detachable;
     Platform deployment = Platform::unknown;
     std::string pci_address; // bus:device.function, no domain supplied by D3DKMT
+    std::optional<std::uint64_t> driver_version;
     GpuTelemetry telemetry;
 };
 

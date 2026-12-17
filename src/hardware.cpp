@@ -272,10 +272,15 @@ static std::optional<HardwareError> detect_cpu_topology(
 
         cpu.physical_cores++;
         cpu.core_classes[efficiency_class]++;
+        GROUP_AFFINITY group{};
+        std::memcpy(&group, processor + offsetof(PROCESSOR_RELATIONSHIP, GroupMask), sizeof(group));
+        if (!group.Group && group.Mask)
+            cpu.core_masks[efficiency_class] |= group.Mask & (~group.Mask + 1);
 
         offset += record_size;
     }
 
+    if (GetActiveProcessorGroupCount() != 1) cpu.core_masks.clear();
     if (cpu.physical_cores == 0) {
         return HardwareError{
             "No physical CPU cores detected",

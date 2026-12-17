@@ -32,6 +32,8 @@ struct CpuInfo {
     std::uint32_t logical_processors = 0;
 
     std::map<std::uint32_t, std::uint32_t> core_classes;
+    // One logical processor per physical core. Only for single-group hosts.
+    std::map<std::uint32_t, std::uint64_t> core_masks;
 
     CpuFeatures features;
     std::optional<std::uint32_t> max_mhz, current_mhz, limit_mhz;

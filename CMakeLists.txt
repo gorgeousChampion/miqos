@@ -16,6 +16,7 @@ add_library(miqos_core STATIC
     src/backends.cpp
     src/placement.cpp
     src/recommend.cpp
+    src/optimizer.cpp
     src/explain.cpp
     src/vulkan_probe.cpp
     src/hardware.cpp
@@ -69,6 +70,9 @@ if(BUILD_TESTING)
     add_executable(recommend_benchmark benchmarks/recommend.cpp)
     target_link_libraries(recommend_benchmark PRIVATE miqos_core)
     add_executable(recommend_test tests/recommend_test.cpp)
+    add_executable(optimizer_test tests/optimizer_test.cpp)
+    target_link_libraries(optimizer_test PRIVATE miqos_core)
+    add_test(NAME optimizer.policy COMMAND optimizer_test)
     target_link_libraries(recommend_test PRIVATE miqos_core)
     add_test(NAME planning.policy COMMAND recommend_test)
     set(MIQOS_QWEN "" CACHE FILEPATH "Optional 6A Qwen2.5-Math-7B-Instruct Q4_K_M fixture")

@@ -149,6 +149,9 @@ static void read_adapter_usage(GpuInfo& gpu, IDXCoreAdapterFactory& factory,
         gpu.physical_adapter_count = count;
     }
     if (probe != GpuProbe::passive) {
+        std::uint64_t driver{};
+        if (SUCCEEDED(adapter->GetProperty(DXCoreAdapterProperty::DriverVersion, &driver)) && driver)
+            gpu.driver_version = driver;
         bool detachable{};
         if (SUCCEEDED(adapter->GetProperty(DXCoreAdapterProperty::IsDetachable, &detachable)))
             gpu.detachable = detachable;

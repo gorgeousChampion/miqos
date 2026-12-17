@@ -4,6 +4,7 @@
 #include "gguf.hpp"
 
 #include <compare>
+#include <functional>
 #include <span>
 
 namespace miqos::planning {
@@ -73,6 +74,7 @@ struct Backend {
     bool requires_avx2_fma = true;
     std::vector<std::string> tokenizers;
     std::optional<Bytes> dependency_download;
+    bool tune_batch{}, tune_flash{};
 };
 
 struct Footprint {
@@ -161,7 +163,8 @@ struct Report {
 
 [[nodiscard]] Report recommend(const HardwareProfile& hardware, std::span<const Model> models,
                                const Request& request, const Registry& registry,
-                               std::span<const Acceleration> acceleration = {});
+                               std::span<const Acceleration> acceleration = {},
+                               const std::function<void(const Plan&)>& visit = {});
 [[nodiscard]] std::string explain(const Plan& plan, const Request& request, bool technical);
 
 } // namespace miqos::planning

@@ -1,0 +1,153 @@
+#include "optimizer.hpp"
+#include "planning_fixture.hpp"
+#include <iostream>
+
+using namespace miqos::optimization;
+using namespace planning_fixture;
+#define CHECK(expr) do { if (!(expr)) throw std::runtime_error(#expr); } while (false)
+
+namespace {
+struct Fixture {
+    HardwareProfile hw = machine();
+    Model m = model();
+    Request r = request();
+    Registry engines = default_registry();
+    std::vector<Acceleration> proof;
+    Fixture() {
+        hw.platform = Platform::mobile;
+        hw.ac_power = true;
+        hw.cpu.core_classes = {{0,4},{1,4}};
+        hw.cpu.core_masks = {{0,240},{1,15}};
+    }
+    Space space(Goal goal = Goal::generation) {
+        return generate(hw, m, r, engines, proof, goal, {400, 16});
+    }
+};
+
+Sample sample(double score) {
+    Sample s{10, 10 + score, score, 12, 16, std::string(64, 'a'), mib, 0, 0, mib};
+    s.ac_start = s.ac_end = 1;
+    return s;
+}
+
+void generation() {
+    Fixture f;
+    auto a = f.space(), b = f.space();
+    CHECK(a.candidates.size() >= 4 && a.candidates.size() == b.candidates.size());
+    bool pinned = false;
+    for (size_t i = 0; i < a.candidates.size(); ++i) {
+        const auto& c = a.candidates[i];
+        CHECK(c.plan.key == b.candidates[i].plan.key && c.settings == b.candidates[i].settings);
+        CHECK(c.plan.key.threads <= 7 && c.plan.key.context == f.r.context);
+        if (c.settings.affinity) pinned = true;
+    }
+    CHECK(pinned);
+    f.r.reserve_cores = 6;
+    for (const auto& c : f.space().candidates) CHECK(c.plan.key.threads <= 2);
+    f.r.preferred_context = 6137;
+    CHECK(f.space(Goal::context).candidates.front().plan.key.context == 6137);
+    f.r.preferred_context = 512;
+    CHECK(f.space().candidates.empty());
+    f.r = request();
+    f.r.min_weight_bits = 16;
+    CHECK(f.space().candidates.empty());
+    f.r = request();
+    f.r.validated_only = true;
+    CHECK(f.space().candidates.empty());
+    f.r = request();
+    f.r.require_gpu = true;
+    CHECK(f.space().candidates.empty());
+    f.proof.push_back(add_gpu(f.hw));
+    auto gpu = f.space();
+    CHECK(!gpu.candidates.empty());
+    for (const auto& c : gpu.candidates) CHECK(c.plan.target == Target::vulkan);
+    f.r.max_gpu_blocks = 2;
+    auto partial = f.space();
+    CHECK(!partial.candidates.empty());
+    for (const auto& c : partial.candidates)
+        CHECK(c.plan.key.gpu_layers <= 2 && c.plan.key.output_on_device && c.plan.allocation.non_local_bytes);
+    f.hw.gpu.adapters[0].kind = GpuKind::integrated;
+    auto integrated = f.space();
+    CHECK(!integrated.candidates.empty());
+    for (const auto& c : integrated.candidates)
+        CHECK(c.plan.integrated && !c.plan.allocation.non_local_bytes);
+    f.r.limits.ram.reserve_bytes = f.hw.ram.available_bytes;
+    CHECK(f.space().candidates.empty());
+    f.r = request();
+    f.r.limits.ram.cap_bytes = 0;
+    CHECK(f.space().candidates.empty());
+}
+
+void search_policy() {
+    Fixture f;
+    auto space = f.space();
+    int calls = 0;
+    Control env{[] { return 1000.; }, [] { return false; }, [&](size_t i, double) {
+        ++calls;
+        return Trial{sample(i == 1 ? 60 : 100)};
+    }};
+    CHECK(search(space, Mode::instant, {}).selected == 0 && !calls);
+    CHECK(search(space, Mode::deep, {[] {return 0.;}, env.cancelled, {}}).stop == Stop::deadline);
+    CHECK(search(space, Mode::quick, {env.remaining, [] {return true;}, {}}).stop == Stop::cancelled);
+    auto interrupted = env;
+    interrupted.cancelled = [&] {return calls == 2;};
+    CHECK(search(space, Mode::deep, interrupted).stop == Stop::cancelled);
+    const auto best = search(space, Mode::deep, env);
+    CHECK(best.selected == 1 && best.reused == 2 && best.current && calls <= 18);
+    for (auto& c : space.candidates) for (auto& s : c.samples) s.historical = true;
+    auto cached = search(space, Mode::instant, {});
+    CHECK(cached.selected == 1 && cached.historical && !cached.current);
+    space.candidates[1].samples[1].output_hash[0] = 'b';
+    CHECK(search(space, Mode::instant, {}).selected != 1);
+    space = f.space();
+    auto short_run = search(space, Mode::quick, env);
+    CHECK(short_run.selected == 1 && short_run.attempts <= 7);
+    space = f.space();
+    env.measure = [](size_t i, double) {return Trial{sample(i ? 99 : 100)};};
+    CHECK(search(space, Mode::quick, env).median_cost >= 99. / 15 || space.candidates[0].samples.size() == 2);
+    space = f.space();
+    for (auto& c : space.candidates) c.samples.assign(3, sample(100));
+    space.candidates[1].samples = {sample(30),sample(40),sample(200)};
+    CHECK(search(space, Mode::instant, {}).selected != 1);
+    CHECK(regret(Goal::generation, 90, 100) == 10 && regret(Goal::latency, 110, 100) == 10);
+    CHECK(cost(space.candidates[0], sample(10), Goal::first) == 10);
+    CHECK(cost(space.candidates[0], sample(10), Goal::responsive) > 20);
+}
+
+void evidence() {
+    Fixture f;
+    f.r.require_gpu = true;
+    f.proof.push_back(add_gpu(f.hw));
+    auto c = f.space().candidates.front();
+    auto s = sample(20);
+    s.local = mib;
+    CHECK(acceptable(c, s, 16));
+    s.historical = true;
+    CHECK(!acceptable(c, s, 16));
+    c.plan.key.power.gpu_limit_mw = 80000;
+    s.max_limit = s.min_limit = 80000;
+    CHECK(acceptable(c, s, 16));
+    s.min_limit = 55000;
+    CHECK(!acceptable(c, s, 16));
+    s.min_limit = 80000;
+    s.ac_end = 0;
+    CHECK(!acceptable(c, s, 16));
+    s.ac_end = 1;
+    s.peak_temp = 800;
+    CHECK(!acceptable(c, s, 16));
+    s.peak_temp = 600;
+    s.output_hash = "bad";
+    CHECK(!acceptable(c, s, 16));
+}
+}
+
+int main() {
+    try {
+        generation();
+        search_policy();
+        evidence();
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

@@ -92,3 +92,22 @@ mismatched output from adaptive comparisons. Do not promote exploratory
 results to the optimizer. A future importer needs repeated comparable
 samples, quality evidence and a fresh resource check. Trial checksums
 detect accidental changes only and never authorize DLL or model trust.
+
+## Automatic selection · 6C.1 · 17 December 2026
+
+The owner authorized automatic optimization. This supersedes the 6B.1
+restriction on shipping calibration for explicitly requested Quick and
+Deep runs. Keep the 6B.2 restriction on promoting exploratory samples.
+Those trials use different executables, workload boundaries and power
+conditions. Reuse their verified envelope for b13361 and their test cases.
+
+Stream feasible plans out of the existing recommendation gate, reduce
+by placement family and refine one setting at a time. Use a deterministic
+relative cost heuristic followed by a bounded elimination round and
+repeated comparisons against the original plan. This avoids a Cartesian
+benchmark sweep and any training dependency. Require matching token
+sequences, comparable conditions, three observations and a margin over
+noise. Reject material output changes even when the answer looks plausible.
+The 011 power variation and diverging capped answers motivate these gates.
+See optimizer.policy and planning.qwen_cuda. Revisit the prior and search
+width only with independent regret measurements in 6C.2.
