@@ -138,7 +138,7 @@ void emit(Channel& c, std::string_view piece) {
     InterlockedExchange(&c.written, pos);
 }
 
-int supervise(const Job& j, std::stop_token stop) {
+int supervise(const Job& j, std::stop_token stop, Bytes* reduced_gpu_cap) {
     Console console;
     SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     auto mapping = own(CreateFileMappingW(INVALID_HANDLE_VALUE, &inherit, PAGE_READWRITE, 0, sizeof(Channel), nullptr));
@@ -177,6 +177,10 @@ int supervise(const Job& j, std::stop_token stop) {
     PROCESS_INFORMATION pi{};
     const DWORD priority = j.policy.responsiveness == Responsiveness::responsive ?
         BELOW_NORMAL_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS;
+#ifdef MIQOS_PROBE
+    c.job.probe_options.launch = probe::now();
+    LONG reported{};
+#endif
     check(CreateProcessW(exe, args.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED | CREATE_NO_WINDOW |
         EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | priority, env.data(), system,
         &start.StartupInfo, &pi), "Worker creation failed.");
@@ -199,6 +203,9 @@ int supervise(const Job& j, std::stop_token stop) {
             std::cout.write(c.stream + offset, end - offset).flush();
             offset = end;
         }
+#ifdef MIQOS_PROBE
+        probe::publish(c.trace, reported);
+#endif
         if (status == WAIT_OBJECT_0) break;
         if (!stopping && (stop.stop_requested() || !std::cout || InterlockedCompareExchange(&interrupted, 0, 0)
             || cancelled(c) || steady_clock::now() >= deadline)) {
@@ -214,6 +221,11 @@ int supervise(const Job& j, std::stop_token stop) {
     DWORD code{};
     check(GetExitCodeProcess(process.get(), &code), "Cannot check worker exit.");
     if (code || !c.complete || stopping || cancelled(c)) {
+        if (reduced_gpu_cap && code == 1 && !c.complete && !offset && !stopping && !cancelled(c) &&
+            !stop.stop_requested() && !InterlockedCompareExchange(&interrupted, 0, 0) &&
+            j.need.luid && j.offload > 2 && c.reduced_gpu_cap &&
+            c.reduced_gpu_cap < j.need.local_bytes + j.need.non_local_bytes)
+            *reduced_gpu_cap = c.reduced_gpu_cap;
         std::cerr << "\nEngine stopped (exit " << code << "). ";
         if (c.error[0]) std::cerr << std::string_view(c.error, strnlen_s(c.error, sizeof(c.error)));
         else if (stopping || cancelled(c)) std::cerr << "Cancelled, timed out or resource pressure.";
@@ -224,6 +236,9 @@ int supervise(const Job& j, std::stop_token stop) {
                   << " local=" << c.stats.peak_local << " shared=" << c.stats.peak_shared << '\n';
         return 1;
     }
+#ifdef MIQOS_PROBE
+    probe::report(c.trace, c.job.probe_options);
+#endif
     if (j.tokens) report(c.stats, j);
     return std::cout.flush() ? 0 : 1;
 }
@@ -238,7 +253,20 @@ int serve(std::wstring_view value, void (*adapter)(Channel&)) {
     try {
         check(SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32), "Cannot restrict DLL search.");
         check(adapter != nullptr, "Offline build. Fetch and configure the pinned SDK first.");
+#ifdef MIQOS_PROBE
+        c.trace.entry = probe::now();
+        const auto mask = c.job.probe_options.mask;
+        if (mask) {
+            DWORD_PTR process{}, system{};
+            check(SetProcessAffinityMask(GetCurrentProcess(), mask) &&
+                GetProcessAffinityMask(GetCurrentProcess(), &process, &system) && process == mask,
+                "Unable to restrict worker to requested CPU class.");
+        }
+#endif
         adapter(c);
+#ifdef MIQOS_PROBE
+        c.trace.end = probe::now();
+#endif
         c.complete = true;
         return 0;
     } catch (const std::exception& e) {
@@ -268,7 +296,7 @@ void validate(const Plan& p, const planning::Request& r, Count tokens) {
     check(k.context >= r.context && k.context <= 1048576 && tokens && tokens < k.context &&
         tokens <= 2048 && k.threads && k.layers && k.layers <= 256 && k.gpu_layers <= k.layers &&
         gpu == (k.gpu_layers > 0) && (!r.require_gpu || gpu) &&
-        (!k.output_on_device || k.gpu_layers == k.layers) && (gpu || !k.cache_on_device),
+        k.output_on_device == gpu && (gpu || !k.cache_on_device),
         "Invalid context, token count or placement.");
     check((k.cache == "FP16" && k.technique == "standard") ||
         (r.advanced && p.target != Target::cuda && (!gpu || k.cache_on_device) &&
@@ -284,6 +312,9 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
 #else
     check(!o.prompt.empty() && o.prompt.size() <= 8192 && !o.model.empty() && !o.engine.empty(),
           "Provide an engine directory, one model and a prompt.");
+#ifdef MIQOS_PROBE
+    const auto inspect_start = probe::now();
+#endif
     auto file = own(CreateFileW(o.model.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                 OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
     check(GetFileType(file.get()) == FILE_TYPE_DISK, "Expected a local model file.");
@@ -295,12 +326,19 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
     if (auto* error = std::get_if<gguf::Error>(&result)) throw std::runtime_error(error->message);
     Model model{"Local model", std::get<gguf::Inspection>(std::move(result)), {}, 0};
     if (r.task == Task::completion && model.info.file_bytes == 19077344) model.revision = digest(file.get());
+#ifdef MIQOS_PROBE
+    const auto plan_start = probe::now();
+#endif
     auto registry = default_registry();
     std::erase_if(registry.backends, [&](const auto& engine) {
         return engine.target != Target::cpu && engine.target != o.target;
     });
     // No untested GPU cache fallback or expert-placement translation.
     for (auto& engine : registry.backends) {
+#ifdef MIQOS_PROBE
+        if (probe::number("MIQOS_Q8", 0))
+            std::erase_if(engine.techniques, [](const auto& t) { return !t.fp16_values; });
+#endif
         if (engine.target != Target::vulkan) continue;
         std::erase_if(engine.techniques, [](const auto& t) { return t.advanced && !t.fp16_values; });
         engine.host_experts = false;
@@ -329,41 +367,64 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
             });
         });
     }
+    auto execute = [&](const Plan& p, const planning::Request& policy, Bytes* reduced_cap) {
+        const auto budgets = budget_resources(hw, policy.limits);
+        validate(p, policy, o.tokens);
+        const auto& k = p.key;
+        check(budgets.fits(p.allocation), "Parent resource check failed.");
+        Job j{};
+        j.file = file.get();
+        j.policy = policy.limits;
+        j.ram = budgets.ram;
+        j.parent = budgets.query_process_id;
+        j.need = p.allocation;
+        for (const auto& gpu : budgets.options) if (gpu.adapter_luid == k.luid) j.gpu = gpu;
+        j.tokens = o.tokens;
+        j.context = k.context;
+        j.threads = k.threads;
+        j.layers = k.layers;
+        j.offload = k.gpu_layers + static_cast<Count>(k.output_on_device);
+        j.target = p.target;
+        j.gpu_cache = k.cache_on_device;
+        j.telemetry = o.telemetry;
+        j.q8_keys = k.cache != "FP16";
+#ifdef MIQOS_PROBE
+        probe::configure(j.probe_options, j.target == Target::cuda);
+        j.probe_options.parent_profile = inspect_start - probe::start;
+        j.probe_options.inspect = plan_start - inspect_start;
+        j.probe_options.planning = probe::now() - plan_start;
+#endif
+        const auto dir = fs::canonical(o.engine);
+        check(dir.native().size() < std::size(j.directory) && GetDriveTypeW(dir.root_path().c_str()) == DRIVE_FIXED,
+              "Expected a local engine directory.");
+        std::copy(dir.native().begin(), dir.native().end(), std::begin(j.directory));
+        check(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, o.prompt.c_str(), -1, j.prompt,
+              sizeof(j.prompt), nullptr, nullptr) > 0, "Invalid or oversized prompt.");
+        std::cout << explain(p, policy, o.details)
+                  << "Verifying engine and resources before loading...\n" << std::flush;
+        return supervise(j, stop, reduced_cap);
+    };
     const auto choices = recommend(hw, {&model, 1}, r, registry, proof);
     if (choices.plans.empty()) {
         for (const auto& reason : choices.rejected) std::cerr << reason.subject << ". " << reason.reason << '\n';
         return 1;
     }
-    const auto& p = choices.plans.front();
-    validate(p, r, o.tokens);
-    const auto& k = p.key;
-    auto budgets = budget_resources(hw, r.limits);
-    check(budgets.fits(p.allocation), "Parent resource check failed.");
-    Job j{};
-    j.file = file.get();
-    j.policy = r.limits;
-    j.ram = budgets.ram;
-    j.parent = budgets.query_process_id;
-    j.need = p.allocation;
-    for (const auto& gpu : budgets.options) if (gpu.adapter_luid == k.luid) j.gpu = gpu;
-    j.tokens = o.tokens;
-    j.context = k.context;
-    j.threads = k.threads;
-    j.layers = k.layers;
-    j.offload = k.gpu_layers + static_cast<Count>(k.output_on_device);
-    j.target = p.target;
-    j.gpu_cache = k.cache_on_device;
-    j.telemetry = o.telemetry;
-    j.q8_keys = k.cache != "FP16";
-    const auto dir = fs::canonical(o.engine);
-    check(dir.native().size() < std::size(j.directory) && GetDriveTypeW(dir.root_path().c_str()) == DRIVE_FIXED,
-          "Expected a local engine directory.");
-    std::copy(dir.native().begin(), dir.native().end(), std::begin(j.directory));
-    check(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, o.prompt.c_str(), -1, j.prompt,
-          sizeof(j.prompt), nullptr, nullptr) > 0, "Invalid or oversized prompt.");
-    std::cout << explain(p, r, o.details)
-              << "Verifying engine and resources before loading...\n" << std::flush;
-    return supervise(j, stop);
+    const auto& selected = choices.plans.front();
+    Bytes reduced{};
+    const int exit_code = execute(selected, r, &reduced);
+    if (!exit_code || !reduced || stop.stop_requested()) return exit_code;
+    auto retry = r;
+    retry.limits.gpu.cap_bytes = std::min(reduced, r.limits.gpu.cap_bytes);
+    retry.require_gpu = true;
+    retry.max_gpu_blocks = selected.key.gpu_layers - 1;
+    const auto next = recommend(hw, {&model, 1}, retry, registry, proof);
+    for (const auto& p : next.plans) {
+        if (p.key.luid != selected.key.luid || p.key.gpu_layers >= selected.key.gpu_layers ||
+            p.key.cache != selected.key.cache || p.key.context != selected.key.context) continue;
+        std::cerr << "GPU allowance fell before loading. Retrying once with fewer GPU blocks.\n";
+        return execute(p, retry, nullptr);
+    }
+    return exit_code;
 #endif
 }
 } // namespace miqos::execution

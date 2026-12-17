@@ -84,8 +84,13 @@ struct Search {
 
     // One hard feasibility gate for all providers. A measured high-water
     // mark can raise a requirement, never lower a modeled component.
-    bool feasible(Plan& p, const GpuInfo* gpu, std::string& reason) {
+    struct Pressure { bool host{}, gpu{}; };
+    bool feasible(Plan& p, const GpuInfo* gpu, std::string& reason, Pressure* pressure = nullptr) {
         ++report.evaluated;
+        if (p.key.gpu_layers > request.max_gpu_blocks) {
+            reason = "Placement exceeds the GPU block limit.";
+            return false;
+        }
         OperatingPoint power{hardware.platform, Platform::unknown, hardware.ac_power,
                              hardware.cpu.max_mhz, hardware.cpu.limit_mhz, {}, {}};
         if (gpu) {
@@ -125,10 +130,14 @@ struct Search {
                 else if (use.non_local_bytes > it->non_local_limit_bytes)
                     reason = "The shared staging allowance is missing or too small.";
                 else if (use.local_bytes > it->memory.allowed_bytes ||
-                         use.non_local_bytes > it->memory.allowed_bytes - use.local_bytes)
+                         use.non_local_bytes > it->memory.allowed_bytes - use.local_bytes) {
+                    if (pressure) pressure->gpu = true;
                     reason = "The GPU allowance after reserves is too small. Try CPU placement or a smaller model.";
-                else if (gpu->kind == GpuKind::integrated)
-                    reason = "Graphics and CPU allocations together exceed the shared RAM allowance.";
+                } else {
+                    if (pressure) pressure->host = true;
+                    if (gpu->kind == GpuKind::integrated)
+                        reason = "Graphics and CPU allocations together exceed the shared RAM allowance.";
+                }
             }
             return false;
         }
@@ -179,6 +188,7 @@ struct Search {
         }
 
         std::optional<Plan> best;
+        Pressure pressure;
         bool unavailable = false;
         std::string reason = "No enabled cache technique for this build.";
         std::vector<Count> contexts{request.context};
@@ -217,12 +227,12 @@ struct Search {
                         request.workload_revision, technique.name, technique.cache, request.task,
                         request.context, request.sequences, threads, l.layers, 0, 0, std::nullopt, false};
             if (gpu) base.key.luid = gpu->adapter_luid;
-            // A backend may place all repeating blocks on the GPU while
-            // keeping the final projection on the host.
-            const auto last = gpu ? l.layers + 1 : 0u;
+            // b13361 takes the suffix of [blocks..., output]. Require at
+            // least one transformer block for a GPU recommendation.
+            const auto last = gpu ? l.layers : 0u;
             const auto first = gpu && engine.partial ? 1u : last;
             for (Count stage = first; stage <= last; ++stage) {
-                const auto offload = std::min(stage, l.layers);
+                const auto offload = stage;
                 const auto host_blocks = l.layers - offload;
                 const auto variants = l.moe && engine.host_experts ? offload : 0u;
                 for (Count extra = 0; extra <= variants; ++extra) {
@@ -233,7 +243,7 @@ struct Search {
                             auto& key = candidate.key;
                             key.context = ctx;
                             key.gpu_layers = offload;
-                            key.output_on_device = stage > l.layers;
+                            key.output_on_device = gpu != nullptr;
                             key.cpu_expert_layers = l.moe ? host_blocks + extra : 0;
                             key.cache_on_device = cache != 0;
                             try {
@@ -245,7 +255,8 @@ struct Search {
                                 reason = "Memory estimate overflow.";
                                 continue;
                             }
-                            if (feasible(candidate, gpu, reason) && (!best || preferred(candidate, *best, request)))
+                            if (feasible(candidate, gpu, reason, &pressure) &&
+                                (!best || preferred(candidate, *best, request)))
                                 best = std::move(candidate);
                         }
                     }
@@ -254,6 +265,8 @@ struct Search {
         }
         if (unavailable) reject(subject + " advanced cache", "No matching build and adapter feature evidence.");
         if (best) report.plans.push_back(std::move(*best));
+        else if (pressure.host && pressure.gpu)
+            reject(subject, "Larger placements exceed GPU headroom. Smaller placements need more available RAM.");
         else reject(subject, reason);
     }
 

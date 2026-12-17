@@ -24,7 +24,7 @@ Registry default_registry() {
     vk.dependency = "Windows x64 package and a compatible Vulkan driver";
     vk.host_overhead = 384 * mib;
     vk.device_overhead = 384 * mib;
-    vk.shared_staging = 64 * mib;
+    vk.shared_staging = 128 * mib;
     vk.partial = true;
     vk.host_experts = true;
     vk.techniques.push_back({"Flash Attention","Q8_0",32,34,true,Support::experimental});
@@ -35,6 +35,10 @@ Registry default_registry() {
     cuda.id = "llama.cpp CUDA";
     cuda.target = Target::cuda;
     cuda.vendor = 0x10de;
+    // Pageable CPU weights in this adapter. Reserve additional WDDM and
+    // CUDA runtime space even with all transformer blocks on the device.
+    cuda.shared_staging = 192 * mib;
+    cuda.host_overhead = 512 * mib;
     cuda.dependency = "b13361 CUDA 12.4 package, runtime and compatible NVIDIA driver";
     cuda.dependency_download = 779'596'125; // package plus runtime archives
     cuda.techniques.resize(1);

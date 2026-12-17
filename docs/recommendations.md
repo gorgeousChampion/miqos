@@ -92,9 +92,9 @@ is clipped to training context and successively halved while above the
 minimum. Each cache and placement is evaluated at those lengths.
 
 - **Weights** use exact stored tensor bytes and cumulative block sizes.
-  [Layer placement](https://github.com/ggml-org/llama.cpp/blob/master/src/llama-model.cpp)
-  considers each suffix of repeating blocks, plus the choice to move the
-  output projection when all blocks fit. Input embeddings stay on the CPU.
+  [Layer placement](https://github.com/ggml-org/llama.cpp/blob/b13361/src/llama-model.cpp#L1855-L1879)
+  considers each nonempty suffix of repeating blocks together with the
+  output projection. Input embeddings stay on the CPU.
   A tied GPU output counts an extra copy. For eligible MoE layouts, sweep
   the number of initial blocks whose experts stay on the CPU. All expert
   weights remain resident. Active experts affect workspace. No SSD streaming
@@ -119,7 +119,11 @@ minimum. Each cache and placement is evaluated at those lengths.
   and 4 MiB per thread. GPU buffers add 128 MiB.
 - **Runtime assumptions** add three times the GGUF data offset on the
   host, plus 256 MiB for CPU or 384 MiB each for host and GPU on Vulkan.
-  GPU staging adds 64 MiB. On integrated graphics all local GPU bytes
+  Vulkan staging adds 128 MiB. CUDA reserves 512 MiB on the host and
+  384 MiB on device, plus 1/32 of GPU weights rounded to MiB for allocator
+  slack. Its non-local allowance includes 192 MiB plus scratch and logits
+  rounded to 16 MiB. This assumes pageable CPU weights via b13361
+  `no_host`. On integrated graphics all local GPU bytes
   count once against RAM. On discrete GPUs staging counts against RAM,
   the GPU cap and the non-local segment. Arithmetic is checked for overflow.
   Missing runtime assumptions disable the backend.

@@ -5,6 +5,9 @@
 #include <windows.h>
 #include <memory>
 #include <stdexcept>
+#ifdef MIQOS_PROBE
+#include "probe.hpp"
+#endif
 
 namespace miqos::execution {
 using namespace planning;
@@ -16,6 +19,9 @@ inline Handle own(HANDLE h) {
 }
 
 struct Job {
+#ifdef MIQOS_PROBE
+    probe::Options probe_options;
+#endif
     ResourcePolicy policy{};
     MemoryRequest need{};
     Budget ram{};
@@ -43,12 +49,16 @@ struct Metrics {
 };
 
 struct Channel {
+#ifdef MIQOS_PROBE
+    probe::Trace trace;
+#endif
     Job job;
     volatile LONG cancel{}, written{};
     char stream[256 * 1024]{};
     char error[512]{};
     char backend_error[768]{};
     Metrics stats{};
+    Bytes reduced_gpu_cap{};
     bool complete{};
 };
 static_assert(std::is_trivially_copyable_v<Channel>);
@@ -57,7 +67,7 @@ inline bool cancelled(Channel& c) {
     return InterlockedCompareExchange(&c.cancel, 0, 0) != 0;
 }
 void emit(Channel&, std::string_view);
-int supervise(const Job&, std::stop_token);
+int supervise(const Job&, std::stop_token, Bytes* reduced_gpu_cap = nullptr);
 int serve(std::wstring_view, void (*adapter)(Channel&));
 std::string digest(HANDLE file);
 void run_llama(Channel&);

@@ -28,6 +28,8 @@ int simulated_worker(const wchar_t* number) {
         return 2;
     case 4: Sleep(30000); break;
     case 5: c->written = sizeof(c->stream) + 1; break;
+    case 6: c->reduced_gpu_cap = 100 * mib; return 1;
+    case 7: c->reduced_gpu_cap = 100 * mib; emit(*c, "started"); return 1;
     }
     UnmapViewOfFile(c);
     return 0;
@@ -105,6 +107,17 @@ void isolation(const wchar_t* file_name) {
     CHECK(supervise(j, {}) != 0); // zero exit without completion is a failure
     j.tokens = 1;
     CHECK(supervise(j, {}) == 0); // launch again after crash and forced termination
+    j.need = {0, 120 * mib, 0, 1};
+    j.offload = 4;
+    j.tokens = 6;
+    Bytes reduced{};
+    CHECK(supervise(j, {}, &reduced) && reduced == 100 * mib);
+    reduced = 0;
+    j.tokens = 7;
+    CHECK(supervise(j, {}, &reduced) && !reduced);
+    j.tokens = 6;
+    j.offload = 2;
+    CHECK(supervise(j, {}, &reduced) && !reduced);
 }
 } // namespace
 

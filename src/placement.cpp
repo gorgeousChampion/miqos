@@ -237,10 +237,17 @@ Footprint estimate(const gguf::Inspection& m, const Layout& l, const Backend& en
     if (gpu) {
         costs.device_engine = *engine.device_overhead;
         costs.device_buffers = add(scratch, 128 * mib);
+        // b13361 still uses CUDA_Host for output and compute transfers
+        // with no_host. Budget the full scratch envelope plus alignment.
+        auto staging = *engine.shared_staging;
+        if (engine.target == Target::cuda) {
+            staging = add(staging, padded(add(scratch, logits), 16 * mib));
+            costs.device_buffers = add(costs.device_buffers, padded(costs.device_weights / 32, mib));
+        }
         if (gpu->kind == GpuKind::integrated) {
-            costs.device_buffers = add(costs.device_buffers, *engine.shared_staging);
+            costs.device_buffers = add(costs.device_buffers, staging);
         } else {
-            costs.non_local = *engine.shared_staging;
+            costs.non_local = staging;
         }
     }
     return costs;

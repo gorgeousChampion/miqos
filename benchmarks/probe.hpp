@@ -1,0 +1,88 @@
+#pragma once
+// This header and its environment options are exclusive to calibration_probe.
+#include <chrono>
+#include <charconv>
+#include <cstdio>
+
+namespace miqos::execution::probe {
+inline double now() {
+    return std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+inline const double start = now();
+
+struct Options {
+    unsigned batch = 128, micro = 128;
+    bool flash{};
+    DWORD_PTR mask{};
+    char warm[2][8193]{};
+    double parent_profile{}, inspect{}, planning{}, launch{};
+};
+
+struct Timing {
+    unsigned input{}, output{};
+    double prompt{}, first{}, decode{}, total{}, cpu_ms{};
+};
+
+inline double cpu_ms() {
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
+        throw std::runtime_error("Cannot sample worker CPU time.");
+    auto ticks = [](FILETIME t) { return (ULONG64(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+    return double(ticks(kernel) + ticks(user)) / 10000.0;
+}
+
+struct Trace {
+    double entry{}, verify{}, modules{}, identity{}, init{}, refresh{}, guard{}, load_start{}, cleanup{}, end{};
+    Timing requests[3]{};
+    char placement[4096]{};
+    volatile LONG completed{};
+};
+
+inline unsigned number(const char* name, unsigned fallback) {
+    char text[32]{};
+    auto n = GetEnvironmentVariableA(name, text, sizeof(text));
+    if (!n) return fallback;
+    unsigned result{};
+    if (n < sizeof(text)) {
+        auto r = std::from_chars(text, text + n, result);
+        if (r.ec == std::errc{} && r.ptr == text + n) return result;
+    }
+    throw std::runtime_error("Invalid probe option.");
+}
+
+inline void configure(Options& o, bool cuda) {
+    o.batch = number("MIQOS_BATCH", 128);
+    o.micro = number("MIQOS_MICRO", 128);
+    o.flash = number("MIQOS_FLASH", 0) == 1;
+    if (!o.micro || o.micro > o.batch || o.batch > 128 || (o.flash && !cuda))
+        throw std::runtime_error("Probe outside measured workspace envelope.");
+    o.mask = number("MIQOS_MASK", 0);
+    if (GetEnvironmentVariableA("MIQOS_SECOND", o.warm[0], 8193) >= 8193 ||
+        GetEnvironmentVariableA("MIQOS_THIRD", o.warm[1], 8193) >= 8193)
+        throw std::runtime_error("Oversized warm prompt.");
+}
+
+inline void publish(Trace& t, LONG& reported) {
+    auto n = InterlockedCompareExchange(&t.completed, 0, 0);
+    while (reported < n && reported < 3) {
+        const auto& s = t.requests[reported];
+        std::fprintf(stderr, "\nREQUEST id=%ld input=%u output=%u prompt_ms=%.3f first_ms=%.3f "
+                     "decode_ms=%.3f total_ms=%.3f cpu_ms=%.3f\n",
+                     reported, s.input, s.output, s.prompt, s.first, s.decode, s.total, s.cpu_ms);
+        std::fflush(stderr);
+        ++reported;
+    }
+}
+
+inline void report(const Trace& t, const Options& o) {
+    std::fprintf(stderr, "\n%.4095s", t.placement);
+    std::fprintf(stderr, "\nTRACE parent_ms=%.3f inspect_ms=%.3f plan_ms=%.3f spawn_ms=%.3f "
+                 "hash_ms=%.3f modules_ms=%.3f identity_ms=%.3f init_ms=%.3f fresh_ms=%.3f guard_ms=%.3f "
+                 "before_load_ms=%.3f teardown_ms=%.3f exit_ms=%.3f batch=%u micro=%u flash=%u mask=%llu\n",
+                 o.parent_profile, o.inspect, o.planning, t.entry - o.launch,
+                 t.verify, t.modules, t.identity, t.init, t.refresh, t.guard, t.load_start - start,
+                 t.end - t.cleanup, now() - t.end, o.batch, o.micro, unsigned(o.flash),
+                 static_cast<unsigned long long>(o.mask));
+}
+} // namespace miqos::execution::probe

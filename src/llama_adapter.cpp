@@ -37,9 +37,16 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
     mp.load_mode = LLAMA_LOAD_MODE_NONE;
     mp.lazy_mode = LLAMA_LAZY_MODE_OFF;
     mp.use_extra_bufts = false;
+    // Otherwise GGML pins the CPU portion of the weights in CUDA_Host.
+    // WDDM charges that against non-local usage, even at low offload.
+    mp.no_host = j.target == Target::cuda;
     mp.progress_callback = keep_loading;
     mp.progress_callback_user_data = &c;
     require(!cancelled(c), "Cancelled before loading.");
+#ifdef MIQOS_PROBE
+    c.trace.load_start = probe::now();
+    auto cpu = probe::cpu_ms();
+#endif
     const auto start = Clock::now();
     std::unique_ptr<llama_model, decltype(api.llama_model_free)> model(
         api.llama_model_load_from_file_ptr(file, mp), api.llama_model_free);
@@ -64,6 +71,11 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
     cp.offload_kqv = j.gpu_cache;
     cp.op_offload = false;
     cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+#ifdef MIQOS_PROBE
+    cp.n_batch = j.probe_options.batch;
+    cp.n_ubatch = j.probe_options.micro;
+    if (j.probe_options.flash) cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+#endif
     cp.type_k = j.q8_keys ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
     cp.type_v = GGML_TYPE_F16;
     cp.abort_callback = abort_requested;
@@ -79,57 +91,89 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
         api.llama_batch_ext_init(ctx), api.llama_batch_ext_free);
     require(batch != nullptr, "Cannot allocate decode batch.");
     s.context_ms = elapsed(setup);
-    llama_pos position = 0;
-    const auto decode = [&](std::span<const llama_token> tokens) {
-        require(!cancelled(c), "Cancelled or runtime budget exceeded.");
-        api.llama_batch_ext_clear(batch.get());
-        for (size_t i = 0; i < tokens.size(); ++i) {
-            const auto idx = api.llama_batch_ext_add_token(batch.get(), 0, tokens[i]);
-            require(idx >= 0 && api.llama_batch_ext_set_pos(batch.get(), idx, &position) &&
-                api.llama_batch_ext_set_output_logits(batch.get(), idx, i + 1 == tokens.size()),
-                "Batch construction failed.");
-            ++position;
+#ifdef MIQOS_PROBE
+    require(api.llama_n_threads(ctx) == cp.n_threads && api.llama_n_threads_batch(ctx) == cp.n_threads_batch &&
+            api.llama_n_batch(ctx) == cp.n_batch && api.llama_n_ubatch(ctx) == cp.n_ubatch,
+            "Backend changed requested batch or thread settings.");
+#endif
+    const auto complete = [&](Clock::time_point request_start) {
+        llama_pos position = 0;
+        const auto decode = [&](std::span<const llama_token> tokens) {
+            require(!cancelled(c), "Cancelled or runtime budget exceeded.");
+            api.llama_batch_ext_clear(batch.get());
+            for (size_t i = 0; i < tokens.size(); ++i) {
+                const auto idx = api.llama_batch_ext_add_token(batch.get(), 0, tokens[i]);
+                require(idx >= 0 && api.llama_batch_ext_set_pos(batch.get(), idx, &position) &&
+                    api.llama_batch_ext_set_output_logits(batch.get(), idx, i + 1 == tokens.size()),
+                    "Batch construction failed.");
+                ++position;
+            }
+            require(api.llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0,
+                    "Decode failed, cancelled or out of cache space.");
+            api.llama_synchronize(ctx);
+        };
+        const auto prefill = Clock::now();
+        for (Count offset = 0; offset < s.input; offset += cp.n_batch) {
+            decode({input.data() + offset, std::min(cp.n_batch, s.input - offset)});
         }
-        require(api.llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0,
-                "Decode failed, cancelled or out of cache space.");
-        api.llama_synchronize(ctx);
+        s.prompt_ms = elapsed(prefill);
+        Clock::time_point first{};
+        std::vector<Clock::time_point> times;
+        times.reserve(j.tokens);
+        while (s.output < j.tokens) {
+            require(!cancelled(c), "Cancelled or runtime budget exceeded.");
+            const float* logits = api.llama_get_logits_ith(ctx, -1);
+            require(logits, "No output logits.");
+            const auto best = std::max_element(logits, logits + api.llama_vocab_n_tokens(vocab));
+            require(std::isfinite(*best), "Invalid model output.");
+            const auto token = static_cast<llama_token>(best - logits);
+            if (api.llama_vocab_is_eog(vocab, token)) break;
+            char piece[4096];
+            const auto bytes = api.llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
+            require(bytes >= 0 && bytes <= static_cast<int>(sizeof(piece)), "Invalid token encoding.");
+            emit(c, {piece, static_cast<size_t>(bytes)});
+            times.push_back(Clock::now());
+            if (!s.output++) {
+                first = Clock::now();
+                s.first_ms = elapsed(request_start);
+                guard.decoding = true;
+                require(guard.measure(), "Runtime budget exceeded at start of generation.");
+            }
+            if (s.output < j.tokens) decode({&token, 1});
+        }
+        require(s.output > 0, "End of generation before the first token.");
+        s.generation_ms = elapsed(first);
+        s.window = (s.output - 1) / 2;
+        s.early_ms = std::chrono::duration<double, std::milli>(times[s.window] - times.front()).count();
+        s.late_ms = std::chrono::duration<double, std::milli>(times.back() - times[s.output - 1 - s.window]).count();
+        require(guard.measure(), "Runtime budget exceeded during generation.");
+        guard.decoding = false;
     };
-    const auto prefill = Clock::now();
-    for (Count offset = 0; offset < s.input; offset += 128) {
-        decode({input.data() + offset, std::min(128u, s.input - offset)});
+    complete(start);
+#ifdef MIQOS_PROBE
+    auto publish = [&](LONG i, Clock::time_point since) {
+        c.trace.requests[i] = {s.input, s.output, s.prompt_ms, s.first_ms, s.generation_ms,
+                               elapsed(since), probe::cpu_ms() - cpu};
+        InterlockedExchange(&c.trace.completed, i + 1);
+    };
+    publish(0, start);
+    for (LONG i = 0; i < 2 && j.probe_options.warm[i][0]; ++i) {
+        const auto since = Clock::now();
+        cpu = probe::cpu_ms();
+        auto memory = api.llama_get_memory(ctx);
+        require(memory && guard.measure(), "Cannot start another request.");
+        api.llama_memory_clear(memory, true);
+        const auto* prompt = j.probe_options.warm[i];
+        count = api.llama_tokenize(vocab, prompt, static_cast<int>(std::strlen(prompt)), input.data(),
+                                   static_cast<int>(input.size()), true, false);
+        require(count > 0 && static_cast<Count>(count) <= j.context - j.tokens, "Invalid warm prompt.");
+        s.input = static_cast<Count>(count);
+        s.output = 0;
+        complete(since);
+        publish(i + 1, since);
     }
-    s.prompt_ms = elapsed(prefill);
-    Clock::time_point first{};
-    std::vector<Clock::time_point> times;
-    times.reserve(j.tokens);
-    while (s.output < j.tokens) {
-        require(!cancelled(c), "Cancelled or runtime budget exceeded.");
-        const float* logits = api.llama_get_logits_ith(ctx, -1);
-        require(logits, "No output logits.");
-        const auto best = std::max_element(logits, logits + api.llama_vocab_n_tokens(vocab));
-        require(std::isfinite(*best), "Invalid model output.");
-        const auto token = static_cast<llama_token>(best - logits);
-        if (api.llama_vocab_is_eog(vocab, token)) break;
-        char piece[4096];
-        const auto bytes = api.llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
-        require(bytes >= 0 && bytes <= static_cast<int>(sizeof(piece)), "Invalid token encoding.");
-        emit(c, {piece, static_cast<size_t>(bytes)});
-        times.push_back(Clock::now());
-        if (!s.output++) {
-            first = Clock::now();
-            s.first_ms = elapsed(start);
-            guard.decoding = true;
-            require(guard.measure(), "Runtime budget exceeded at start of generation.");
-        }
-        if (s.output < j.tokens) decode({&token, 1});
-    }
-    require(s.output > 0, "End of generation before the first token.");
-    s.generation_ms = elapsed(first);
-    s.window = (s.output - 1) / 2;
-    s.early_ms = std::chrono::duration<double, std::milli>(times[s.window] - times.front()).count();
-    s.late_ms = std::chrono::duration<double, std::milli>(times.back() - times[s.output - 1 - s.window]).count();
-    require(guard.measure(), "Runtime budget exceeded during generation.");
-    guard.decoding = false;
+    c.trace.cleanup = probe::now();
+#endif
 }
 
 } // namespace
@@ -154,13 +198,30 @@ void run_llama(Channel& c) {
     require(fd >= 0, "Missing model handle.");
     std::unique_ptr<FILE, int (*)(FILE*)> file(open_stream(fd, "rb"), close_stream);
     require(file != nullptr, "Cannot open the locked model.");
+#ifdef MIQOS_PROBE
+    const auto modules = probe::now();
+#endif
     Api api(j);
+#ifdef MIQOS_PROBE
+    c.trace.verify = api.verify_ms;
+    c.trace.modules = probe::now() - modules;
+#endif
     const auto block = symbol<decltype(&ggml_blck_size)>(api.base, "ggml_blck_size");
     const auto bytes = symbol<decltype(&ggml_type_size)>(api.base, "ggml_type_size");
     require(block(GGML_TYPE_F16) == 1 && bytes(GGML_TYPE_F16) == 2 &&
             (!j.q8_keys || (block(GGML_TYPE_Q8_0) == 32 && bytes(GGML_TYPE_Q8_0) == 34)),
             "Installed cache layout disagrees with the planned block size.");
     api.llama_log_set([](ggml_log_level level, const char* message, void* user) {
+#ifdef MIQOS_PROBE
+        if (message && (std::strstr(message, "buffer size") || std::strstr(message, "offloaded ") ||
+                        std::strstr(message, "flash_attn") || std::strstr(message, "K ("))) {
+            static SRWLOCK evidence = SRWLOCK_INIT;
+            AcquireSRWLockExclusive(&evidence);
+            auto& dst = static_cast<Channel*>(user)->trace.placement;
+            strncat_s(dst, message, _TRUNCATE);
+            ReleaseSRWLockExclusive(&evidence);
+        }
+#endif
         if (level != GGML_LOG_LEVEL_ERROR || !message) return;
         static SRWLOCK lock = SRWLOCK_INIT;
         AcquireSRWLockExclusive(&lock);
@@ -172,19 +233,37 @@ void run_llama(Channel& c) {
     }, &c);
     auto cpu = api.attach(api.cpu);
     require(api.ggml_backend_reg_dev_count(cpu) == 1, "Unexpected CPU backend.");
+#ifdef MIQOS_PROBE
+    const auto identity = probe::now();
+#endif
     const auto gpu = j.need.luid ? selected_gpu(snapshot(j), j) : GpuInfo{};
+#ifdef MIQOS_PROBE
+    const auto init = probe::now();
+    c.trace.identity = init - identity;
+#endif
     auto device = j.need.luid ? api.select(gpu) : nullptr;
     api.llama_backend_init();
     struct Backend {
         Api& api;
         ~Backend() { api.llama_backend_free(); }
     } backend{api};
+#ifdef MIQOS_PROBE
+    const auto refresh = probe::now();
+    c.trace.init = refresh - init;
+#endif
     const auto fresh = snapshot(j);
+#ifdef MIQOS_PROBE
+    const auto guarding = probe::now();
+    c.trace.refresh = guarding - refresh;
+#endif
     if (fresh.ac_power) c.stats.ac_start = *fresh.ac_power;
     auto target = selected_gpu(fresh, j);
     require(target.pci_address == gpu.pci_address && fresh.cpu.physical_cores >= j.threads,
             "Hardware identity changed.");
     Guard guard(c, fresh);
+#ifdef MIQOS_PROBE
+    c.trace.guard = probe::now() - guarding;
+#endif
     if (j.need.luid) record(c.stats, target.telemetry);
     std::jthread telemetry;
     if (j.need.luid && j.telemetry && target.vendor_id == 0x10de) {

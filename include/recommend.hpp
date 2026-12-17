@@ -26,6 +26,7 @@ struct Request {
     bool advanced = false, validated_only = false, require_gpu = false;
     // Supplied by a trusted caller for evidence matching, never by a GGUF.
     std::string machine_revision, workload_revision;
+    Count max_gpu_blocks = 256;
 };
 
 struct Model {

@@ -36,6 +36,9 @@ template<class F> F symbol(HMODULE module, const char* name) {
 // Keep verified modules resident until worker exit. GGML's global registry
 // references their code during static destruction. Never scan plugin paths.
 struct Modules {
+#ifdef MIQOS_PROBE
+    double verify_ms{};
+#endif
     std::vector<Handle> locks;
     fs::path dir;
     HMODULE base{}, registry{}, cpu{}, vk{}, llama{};
@@ -53,9 +56,15 @@ struct Modules {
         auto file = own(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                     FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         BY_HANDLE_FILE_INFORMATION info{};
+#ifdef MIQOS_PROBE
+        const auto verify_start = probe::now();
+#endif
         require(GetFileInformationByHandle(file.get(), &info) && !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
             && !info.nFileSizeHigh && info.nFileSizeLow < 1024 * mib && digest(file.get()) == it->hash,
             "Engine DLL SHA-256 mismatch or unsafe path.");
+#ifdef MIQOS_PROBE
+        verify_ms += probe::now() - verify_start;
+#endif
         locks.push_back(std::move(file));
         auto h = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         require(h != nullptr, "Cannot load the verified library or a system dependency.");
@@ -99,6 +108,14 @@ struct Api : Modules {
     ENTRY(llama, llama_init_from_model);
     ENTRY(llama, llama_free);
     ENTRY(llama, llama_n_ctx);
+#ifdef MIQOS_PROBE
+    ENTRY(llama, llama_get_memory);
+    ENTRY(llama, llama_memory_clear);
+    ENTRY(llama, llama_n_threads);
+    ENTRY(llama, llama_n_threads_batch);
+    ENTRY(llama, llama_n_batch);
+    ENTRY(llama, llama_n_ubatch);
+#endif
     ENTRY(llama, llama_tokenize);
     ENTRY(llama, llama_vocab_n_tokens);
     ENTRY(llama, llama_vocab_is_eog);
@@ -178,8 +195,18 @@ struct Guard {
                 SUCCEEDED(factory->EnumAdapterByLuid(std::bit_cast<LUID>(*j.need.luid), IID_PPV_ARGS(&adapter))),
                 "Cannot monitor engine GPU usage.");
         }
-        require(parent.fits_in_engine(j.need, GetCurrentProcessId(), &limits),
-                "Budget changed or is unknown in the engine process. Replan.");
+        if (!parent.fits_in_engine(j.need, GetCurrentProcessId(), &limits)) {
+            // Retry only a known, reduced combined GPU allowance before
+            // loading. Unknown readings, host pressure and crashes fail closed.
+            for (const auto& o : limits.options) {
+                if (j.need.luid == o.adapter_luid && o.memory.headroom_bytes &&
+                    o.memory.allowed_bytes < j.need.local_bytes + j.need.non_local_bytes &&
+                    o.non_local_limit_bytes >= j.need.non_local_bytes &&
+                    limits.ram.allowed_bytes >= j.need.host_bytes + j.need.non_local_bytes)
+                    c.reduced_gpu_cap = o.memory.allowed_bytes;
+            }
+            throw std::runtime_error("Budget changed or is unknown in the engine process. Replan.");
+        }
         MEMORYSTATUSEX system{};
         system.dwLength = sizeof(system);
         require(GlobalMemoryStatusEx(&system), "Cannot recheck system commit.");

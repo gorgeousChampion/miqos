@@ -160,20 +160,18 @@ void placement() {
     CHECK(mobile.key != c.best().key && mobile.key != full.key);
     CHECK(full.costs.host_weights == c.models[0].info.tensors[0].bytes);
     CHECK(full.costs.host_weights + full.costs.device_weights == c.models[0].info.weight_bytes);
-    CHECK(full.costs.device_cache == 8 * mib && full.allocation.non_local_bytes == 64 * mib);
+    CHECK(full.costs.device_cache == 8 * mib && full.allocation.non_local_bytes == 128 * mib);
     cap = full.allocation.local_bytes + full.allocation.non_local_bytes - full.costs.device_cache;
     const auto host_cache = c.best();
     CHECK(!host_cache.key.cache_on_device && host_cache.key.gpu_layers == 4);
     CHECK(host_cache.costs.host_cache == 8 * mib);
     --cap;
-    const auto split_output = c.best();
-    CHECK(split_output.key.gpu_layers == 4 && !split_output.key.output_on_device);
-    cap = split_output.allocation.local_bytes + split_output.allocation.non_local_bytes - 1;
     const auto partial = c.best();
-    CHECK(partial.key.gpu_layers == 3 && !partial.key.cache_on_device);
+    CHECK(partial.key.gpu_layers == 3 && partial.key.output_on_device && !partial.key.cache_on_device);
     Bytes expected = 0;
     for (const auto& t : c.models[0].info.tensors)
-        if (t.name.starts_with("blk.") && !t.name.starts_with("blk.0.")) expected += t.bytes;
+        if (t.name.starts_with("output") ||
+            (t.name.starts_with("blk.") && !t.name.starts_with("blk.0."))) expected += t.bytes;
     CHECK(partial.costs.device_weights == expected);
     c.registry.backends[1].partial = false;
     c.none();
@@ -250,9 +248,57 @@ void cuda_capability() {
     const auto plans = c.run().plans;
     CHECK(plans.size() == 1 && plans[0].target == Target::cuda &&
           plans[0].key.luid == nvidia.luid && plans[0].key.gpu_layers == 4);
+    const auto& full = plans.front();
+    CHECK(full.allocation.non_local_bytes > 192 * mib);
+    c.r.max_gpu_blocks = 2;
+    CHECK(c.best().key.gpu_layers == 2);
+    c.r.max_gpu_blocks = 256;
+    c.r.limits.gpu.cap_bytes = full.allocation.local_bytes + full.allocation.non_local_bytes
+        - full.costs.device_cache - 1;
+    const auto reduced = c.best();
+    CHECK(reduced.key.gpu_layers == 3 && reduced.key.output_on_device);
+    CHECK(reduced.costs.host_weights > full.costs.host_weights && !reduced.key.cache_on_device);
+    CHECK(budget_resources(c.h, c.r.limits).fits(reduced.allocation));
+    c.h.gpu.adapters[0].memory.non_local->budget_bytes = reduced.allocation.non_local_bytes - 1;
+    c.none();
     c.devices.pop_back();
     c.r.require_gpu = false;
     CHECK(c.best().target == Target::cpu);
+}
+
+// Optional real directory, synthetic resource snapshots. No model loading.
+void qwen_placement(const char* path) {
+    Case c;
+    c.models.front().info = std::get<gguf::Inspection>(gguf::inspect(path));
+    c.r.task = Task::math;
+    c.r.context = 4096;
+    c.r.require_gpu = true;
+    c.h.cpu.physical_cores = 24;
+    c.h.cpu.logical_processors = 32;
+    c.devices.push_back(add_gpu(c.h));
+    c.devices.back().target = Target::cuda;
+    c.r.max_gpu_blocks = 20;
+    const auto historical = c.best();
+    // The b13361 direct logs at -ngl 21 show 3082.33 + 1378.12 MiB.
+    CHECK(historical.key.gpu_layers == 20 && historical.key.output_on_device);
+    CHECK(historical.costs.device_weights / mib == 3082 && historical.costs.host_weights / mib == 1378);
+    CHECK(historical.costs.device_cache == 160 * mib && historical.costs.host_cache == 64 * mib);
+    c.r.max_gpu_blocks = 256;
+    c.r.limits.gpu.cap_bytes = 3500 * mib;
+    const auto p = c.best();
+    const auto& a = p.allocation;
+    CHECK(p.key.gpu_layers < 20 && p.key.output_on_device);
+    CHECK(a.local_bytes + a.non_local_bytes <= 3500 * mib);
+    CHECK(a.host_bytes + a.local_bytes + a.non_local_bytes <= 8192 * mib);
+    std::cout << "blocks=" << p.key.gpu_layers << " gpu_cache=" << p.key.cache_on_device
+              << " host=" << a.host_bytes << " local=" << a.local_bytes << " shared=" << a.non_local_bytes
+              << " available_ram_needed=" << a.host_bytes + a.non_local_bytes + 1024 * mib << '\n';
+    c.h.ram.available_bytes = 3563 * mib;
+    c.none();
+    const auto reasons = c.run().rejected;
+    CHECK(std::any_of(reasons.begin(), reasons.end(), [](const auto& rejection) {
+        return rejection.reason.find("Smaller placements need more available RAM") != std::string::npos;
+    }));
 }
 
 void advanced_placement() {
@@ -412,6 +458,10 @@ void ordering_and_evidence() {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--qwen") {
+            qwen_placement(argv[2]);
+            return 0;
+        }
         if (argc == 2) {
             std::ofstream output(argv[1], std::ios::binary);
             output << planning_fixture::file();
