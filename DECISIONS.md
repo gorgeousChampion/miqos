@@ -211,3 +211,13 @@ without a conclusion. Re-evaluate the time allowances and uncertainty
 on new workloads in 6C.4. Keep both 013 and 014 out of the independent
 test pool. Faster decode in development did not establish lower total
 time for short CPU deliveries.
+
+## Independent transfer check, 6C.4
+
+Freeze [015](docs/benchmarks/015-plan.md) before measuring. Use the
+previously isolated Release binaries and verify hashes. Treat unseen
+text on familiar hardware and weights separately from model or hardware
+transfer. Use private, disjoint seed histories. Require complete manual
+medians and separate power sensitivity from the descriptive AC results.
+Do not use resident server timing to rank cold workers or reuse training
+prompts from 013/014. Revisit with additional approved models and devices.
