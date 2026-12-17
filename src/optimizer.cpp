@@ -14,9 +14,10 @@ double resource(const Plan& p) {
     return double(m.host_bytes) + double(m.local_bytes) + double(m.non_local_bytes);
 }
 
-double combine(Goal goal, const Plan& p, double interval, double first, double total) {
+double combine(Goal goal, const Plan& p, double interval, double first, double total, double prompt) {
     switch (goal) {
     case Goal::generation: return interval;
+    case Goal::prefill: return prompt;
     case Goal::first: return first;
     case Goal::context: // Context is maximized first, then latency.
     case Goal::latency: return total;
@@ -26,38 +27,12 @@ double combine(Goal goal, const Plan& p, double interval, double first, double t
     }
 }
 
-// A dimensionless roofline-inspired prior. Avoid false precision when
-// bus speed, boost, cache locality or sustained clocks are unknown.
-double predict(const HardwareProfile& h, const Plan& p, Work w, Goal goal) {
-    const auto& k = p.key;
-    const auto& cpu = h.cpu;
-    const auto fast = cpu.core_classes.size() > 1 ? cpu.core_classes.rbegin()->second : cpu.physical_cores;
-    const double threads = std::min(fast, k.threads) + .5 * (k.threads - std::min(fast, k.threads));
-    double host = std::sqrt(std::min(threads, 16.));
-    if (cpu.limit_mhz && cpu.max_mhz && *cpu.max_mhz)
-        host *= std::clamp(double(*cpu.limit_mhz) / *cpu.max_mhz, .25, 1.);
-    double device = p.integrated ? 4. : 10.;
-    if (k.power.gpu_max_bandwidth_bps)
-        device = std::clamp(double(*k.power.gpu_max_bandwidth_bps) / 32e9, 2., 40.);
-    if (k.power.gpu_limit_mw)
-        device *= std::clamp(std::sqrt(double(*k.power.gpu_limit_mw) / 100000), .55, 1.5);
-    if (h.platform == Platform::mobile && h.ac_power == false) device *= .75;
-    const double fraction = double(k.gpu_layers) / std::max(1u, k.layers);
-    // Account for host attention and crossings, even with all weights offloaded.
-    const double split = k.luid && (!k.cache_on_device || fraction < 1) ? .04 : 0;
-    const double attention = k.luid && !k.cache_on_device ? .08 : 0;
-    // Even full offload requires host submission, staging and sampling.
-    // Without that term one thread always wins every full GPU prior.
-    const double decode = (1 - fraction + .02 * fraction) / host + fraction / device
-                        + split + attention + .001 * k.threads;
-    const double startup = k.luid ? 2. + 1. / host : .5;
-    const double first = startup + decode * (1 + w.prompt_bytes / 16.);
-    return combine(goal, p, decode, first, first + decode * (w.tokens - 1));
+double predicted_cost(const Plan& p, const Forecast& f, Goal goal) {
+    return combine(goal, p, f.interval, f.first, f.total, f.prompt / f.inputs);
 }
 
 bool order(const Candidate& a, const Candidate& b) {
     if (a.prediction != b.prediction) return a.prediction < b.prediction;
-    if (resource(a.plan) != resource(b.plan)) return resource(a.plan) < resource(b.plan);
     if (a.plan.key != b.plan.key) return a.plan.key < b.plan.key;
     return a.settings < b.settings;
 }
@@ -72,12 +47,74 @@ Bytes first_cores(Bytes mask, Count n) {
 }
 } // namespace
 
+Forecast predict(const HardwareProfile& h, const Plan& p, Work w) {
+    const auto& k = p.key;
+    const auto& cpu = h.cpu;
+    const auto& m = p.costs;
+    const bool hybrid = cpu.core_classes.size() > 1;
+    const double physical = std::max(1u, cpu.physical_cores);
+    const double fast = hybrid ? cpu.core_classes.rbegin()->second : physical;
+    const double threads = std::max(1u, k.threads);
+    // SMT siblings share execution resources. E cores help compute more
+    // than streaming traffic and can add a barrier at each layer.
+    const double cores = std::min(threads, physical);
+    const double extra = std::max(0., cores - fast);
+    const double compute = cores - .5 * extra + .1 * (threads - cores);
+    const double siblings = std::max(1., cpu.logical_processors / physical);
+    const double lanes = std::max(1., std::min(fast, 2 * std::sqrt(physical)));
+    const double clock = cpu.limit_mhz && cpu.max_mhz && *cpu.max_mhz
+        ? std::clamp(double(*cpu.limit_mhz) / *cpu.max_mhz, .25, 1.) : 1.;
+    const double host = 6e6 * std::min(lanes, compute) * clock; // bytes/ms
+    const double barrier = .002 * threads * std::sqrt(siblings) + .004 * extra;
+    const double fraction = double(k.gpu_layers) / std::max(1u, k.layers);
+    const bool gpu = k.luid.has_value();
+    const bool cuda = p.target == Target::cuda;
+    const double limit = k.power.gpu_limit_mw
+        ? std::clamp(std::sqrt(*k.power.gpu_limit_mw / 100000.), .5, 1.5) : 1.;
+    const double peak = k.power.gpu_max_bandwidth_bps.value_or(0) / 1000.;
+    const double device = p.integrated ? host : (peak > 0 ? .6 * peak : 128e6) * limit
+        * (h.platform == Platform::mobile && h.ac_power == false ? .75 : 1.);
+    const double weights = double(m.host_weights) + double(m.device_weights);
+    const double fraction_on_host = 1 - fraction;
+    const double layers = std::max(1u, k.layers);
+    const double split = gpu && (fraction < 1 || !k.cache_on_device) ? .5 : 0;
+    const double dispatch = cuda ? .1 + .01 * layers : .25 + .004 * layers;
+    const double submission = gpu ? (1. / std::sqrt(compute) + dispatch) : 0;
+    const double overhead = barrier + split + submission;
+    Forecast f;
+    // Tokenization remains the worker's responsibility. This estimate
+    // cannot authorize a smaller context or a larger allocation.
+    f.inputs = std::clamp(1u + w.prompt_bytes / 3, 1u, std::max(1u, k.context));
+    const double used = std::min(1., (f.inputs + w.tokens / 2.) / std::max(1u, k.context));
+    const double kv = used * (double(m.host_cache) / host + double(m.device_cache) / device);
+    const double stream = weights * (fraction_on_host / host + fraction / device);
+    f.interval = stream + kv + overhead;
+    // Batched work amortizes reads, with a compute floor. Model pipeline
+    // creation on the first Vulkan shape separately from decode.
+    const double batches = std::ceil(f.inputs / 128.);
+    const double parallel = std::max(1., std::sqrt(compute * lanes));
+    const double compute_ms = weights * f.inputs * (fraction_on_host / (host * parallel)
+                             + fraction / (device * (cuda ? 32. : 24.)));
+    const double pipeline = p.target == Target::vulkan ? layers * fraction * (w.resident ? 0 : 16.) : 0;
+    f.prompt = std::max(stream * batches, compute_ms) + batches * (kv + overhead) + pipeline;
+    f.init = 60 + (gpu ? 200 : 0) + double(p.dependency_download.value_or(0)) / 1e6;
+    f.load = 10 + weights / 2e6 + double(m.device_weights) / (cuda ? 10e6 : 6e6);
+    f.setup = 5 + (double(m.host_cache) + double(m.device_cache)) / 8e6;
+    const double cold = f.init + f.load + f.setup;
+    const double answer = f.prompt + .1 + overhead;
+    f.first = (w.resident ? 0 : cold) + answer;
+    f.total = f.first + f.interval * (std::max(1u, w.tokens) - 1);
+    f.trial = cold + answer + f.interval * (std::max(1u, w.tokens) - 1) + 30;
+    return f;
+}
+
 Space generate(const HardwareProfile& h, const Model& model, const Request& r, const Registry& registry,
                std::span<const Acceleration> proof, Goal goal, Work work) {
     Space space{};
     space.goal = goal;
     space.tokens = work.tokens;
-    if (!work.prompt_bytes || !work.tokens || work.tokens > 2048 || work.tokens >= r.context ||
+    space.work = work;
+    if (!work.requests || !work.prompt_bytes || !work.tokens || work.tokens > 2048 || work.tokens >= r.context ||
         !r.context || r.context > 1048576 || (r.preferred_context && r.preferred_context < r.context) ||
         r.preferred_context > 1048576 || r.sequences != 1 || r.reserve_cores >= h.cpu.physical_cores) {
         space.rejected.push_back({"Request", "Check required context, response, conversation and core reservations."});
@@ -87,10 +124,11 @@ Space generate(const HardwareProfile& h, const Model& model, const Request& r, c
     const auto fast = h.cpu.core_classes.size() > 1 ? h.cpu.core_classes.rbegin()->second : cores;
     // Reserve-only reductions, never increase the user's CPU allowance.
     std::vector<Count> reservations{r.reserve_cores};
-    for (Count n : {fast, std::max(1u, fast / 2), 1u})
+    const auto bandwidth = static_cast<Count>(std::ceil(2 * std::sqrt(double(cores))));
+    for (Count n : {fast, std::min(fast, bandwidth), std::max(1u, fast / 2), 1u})
         if (n < cores && cores - n > reservations.back()) reservations.push_back(cores - n);
 
-    using Group = std::tuple<std::string, std::optional<Bytes>, Count, std::string, bool, bool, Count>;
+    using Group = std::tuple<std::string, std::optional<Bytes>, Count, std::string, bool, unsigned, Count>;
     std::map<Group, Candidate> frontier;
     auto scan = [&](Count context, bool probe_only) {
         bool any = false;
@@ -107,8 +145,9 @@ Space generate(const HardwareProfile& h, const Model& model, const Request& r, c
                 // Retain a representative per family, including a lower split
                 // for refinement. Never materialize the placement product.
                 Group group{k.backend, k.luid, k.threads, k.cache, k.cache_on_device,
-                            k.gpu_layers * 4ULL < k.layers * 3ULL, k.context};
-                Candidate c{p, {}, predict(h, p, work, goal), {}};
+                            k.gpu_layers == k.layers ? 2u : k.gpu_layers * 4ULL < k.layers * 3ULL ? 0u : 1u, k.context};
+                const auto forecast = predict(h, p, work);
+                Candidate c{p, {}, predicted_cost(p, forecast, goal), {}, false, forecast};
                 if (p.advanced) c.prediction *= 1.05;
                 auto it = frontier.find(group);
                 if (it == frontier.end() || order(c, it->second)) frontier.insert_or_assign(group, std::move(c));
@@ -146,7 +185,7 @@ Space generate(const HardwareProfile& h, const Model& model, const Request& r, c
         })) continue;
         auto add = [&](Settings settings) {
             ++space.generated;
-            list.push_back({seed.plan, settings, seed.prediction * 1.01, {}});
+            list.push_back({seed.plan, settings, seed.prediction * 1.01, {}, false, seed.forecast});
         };
         if (seed.plan.target == Target::external) continue;
         for (const auto& b : registry.backends) if (b.id == k.backend) {
@@ -173,30 +212,44 @@ Space generate(const HardwareProfile& h, const Model& model, const Request& r, c
                 }
             }
     }
-    // Keep the heuristic seed first. Interleave the best other backends
-    // with refinements to avoid spending the whole budget on one adapter.
-    std::stable_sort(list.begin() + 1, list.end(), order);
-    size_t next = 1;
-    for (size_t i = 1; i < list.size(); ++i) {
-        const auto& k = list[i].plan.key;
-        if (std::none_of(list.begin(), list.begin() + next, [&](const Candidate& c) {
-            return c.plan.key.backend == k.backend && c.plan.key.luid == k.luid;
-        })) {
-            std::rotate(list.begin() + next, list.begin() + i, list.begin() + i + 1);
-            ++next;
-        }
-    }
+    diversify(space);
     return space;
 }
 
+// Only standard settings can seed delivery. Rebuild the prefix after
+// the execution adapter's independent private commit check as well.
+void diversify(Space& space) {
+    auto& list = space.candidates;
+    std::sort(list.begin(), list.end(), order);
+    auto first = std::find_if(list.begin(), list.end(), [](const auto& c) { return c.settings == Settings{}; });
+    if (first == list.end()) { list.clear(); return; }
+    std::rotate(list.begin(), first, first + 1);
+    size_t next = 1;
+    auto include = [&](auto family) {
+        for (size_t i = next; i < list.size() && next < 8; ++i) {
+            if (list[i].settings != Settings{}) continue;
+            if (std::none_of(list.begin(), list.begin() + next, [&](const auto& other) {
+                return family(list[i].plan.key) == family(other.plan.key);
+            })) {
+                std::rotate(list.begin() + next, list.begin() + i, list.begin() + i + 1);
+                ++next;
+            }
+        }
+    };
+    include([](const Key& k) { return std::tie(k.backend, k.luid); });
+    include([](const Key& k) {
+        return std::tuple{k.backend, k.luid, k.luid ? unsigned(k.gpu_layers == k.layers) : k.threads};
+    });
+}
+
 double cost(const Candidate& c, const Sample& s, Goal goal) {
-    return combine(goal, c.plan, s.decode_ms / std::max(1u, s.output - 1), s.first_ms, s.total_ms);
+    return combine(goal, c.plan, s.decode_ms / std::max(1u, s.output - 1), s.first_ms, s.total_ms, s.prompt_ms / std::max(1u, s.input));
 }
 
 double regret(Goal goal, double selected, double reference) {
     if (!(reference > 0 && selected > 0 && std::isfinite(reference) && std::isfinite(selected)))
         throw std::invalid_argument("Expected positive finite objective values.");
-    const bool maximize = goal == Goal::generation || goal == Goal::context;
+    const bool maximize = goal == Goal::generation || goal == Goal::prefill || goal == Goal::context;
     return 100 * (maximize ? reference - selected : selected - reference) / reference;
 }
 
@@ -345,6 +398,7 @@ std::string_view reason(Stop s) {
 std::string_view objective(Goal g) {
     switch (g) {
     case Goal::generation: return "generation throughput";
+    case Goal::prefill: return "prompt throughput";
     case Goal::first: return "time to first token";
     case Goal::latency: return "end-to-end latency";
     case Goal::context: return "largest feasible context";

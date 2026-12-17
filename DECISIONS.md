@@ -171,3 +171,17 @@ Preserve the initial analysis and logs. A hardware rerun would replace
 the evidence for this parser error. See the regression in test_validation.py
 and [013](docs/benchmarks/013-validation.md). Revisit framing for future
 probe formats or if earlier request boundaries become ambiguous.
+
+## Workload costs and calibration horizons · 6C.3
+
+Supersedes the undifferentiated prior and fixed shortlist order in 6C.1.
+The 013 trace showed that the memory tie-break decided between different
+runtimes and that batch variants could exclude every other CPU thread
+count. Split cold start, loading, prompt and decode work, model finite
+memory bandwidth and retain distinct thread and placement families.
+Use rough stage ranges and actual compatible samples. Do not install a
+per-vendor preference or feed 013 measurements to the runtime. The
+shipping CLI launches one cold worker per answer. An explicit request
+count estimates opportunities for protected reuse, never a resident
+worker or permission for additional replies. Revisit with independent
+6C.4 evidence and a separately verified resident lifecycle.

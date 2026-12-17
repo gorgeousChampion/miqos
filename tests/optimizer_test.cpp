@@ -84,6 +84,39 @@ void generation() {
     CHECK(f.space().candidates.empty());
 }
 
+void forecasts() {
+    Fixture f;
+    f.hw.cpu.physical_cores = 18;
+    f.hw.cpu.logical_processors = 24;
+    f.hw.cpu.core_classes = {{0,12},{3,6}};
+    f.hw.cpu.core_masks.clear();
+    for (auto& b : f.engines.backends) b.tune_batch = true;
+    auto space = f.space();
+    CHECK(space.candidates.front().plan.key.threads == 6);
+    for (size_t i = 1; i < 3; ++i) {
+        CHECK(space.candidates[i].settings == Settings{});
+        CHECK(space.candidates[i].plan.key.threads != space.candidates[0].plan.key.threads);
+    }
+    f.r.require_gpu = true;
+    auto vk = add_gpu(f.hw);
+    auto cu = vk;
+    cu.target = Target::cuda;
+    f.proof = {vk, cu};
+    auto gpu = f.space(Goal::first);
+    CHECK(gpu.candidates.size() >= 3);
+    CHECK(gpu.candidates[0].plan.target != gpu.candidates[1].plan.target);
+    CHECK(gpu.candidates[0].prediction != gpu.candidates[1].prediction);
+    auto p = gpu.candidates[0].plan;
+    auto a = predict(f.hw, p, {200, 32});
+    auto b = predict(f.hw, p, {200, 32, 1, true});
+    CHECK(a.init > 0 && a.load > 0 && a.prompt > 0 && a.first > b.first);
+    CHECK(std::abs(a.total - a.first - 31 * a.interval) < 1e-6);
+    CHECK(predict(f.hw, p, {2000, 32}).prompt > a.prompt);
+    CHECK(predict(f.hw, p, {200, 256}).total > a.total);
+    f.hw.gpu.adapters[0].memory.local = ProcessSegment{mib, 0};
+    CHECK(f.space().candidates.empty());
+}
+
 void search_policy() {
     Fixture f;
     auto space = f.space();
@@ -173,6 +206,7 @@ void evidence() {
 int main() {
     try {
         generation();
+        forecasts();
         search_policy();
         evidence();
     } catch (const std::exception& e) {

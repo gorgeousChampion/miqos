@@ -5,13 +5,23 @@ namespace miqos::optimization {
 using namespace planning;
 
 enum class Mode { instant, quick, deep };
-enum class Goal { balanced, generation, first, latency, context, efficiency, responsive };
+enum class Goal { balanced, generation, first, latency, context, efficiency, responsive, prefill };
 struct Options {
     Mode mode = Mode::instant;
     Goal goal = Goal::balanced;
     Count seconds{}; // zero selects the mode default
+    Count requests = 1;
 };
-struct Work { Count prompt_bytes{}, tokens{}; };
+struct Work {
+    Count prompt_bytes{}, tokens{};
+    Count requests = 1; // including this request
+    bool resident{}; // planning only, no loaded-model execution in the CLI
+};
+struct Forecast {
+    // Nominal milliseconds for ranking. Report broad ranges, never point timings.
+    double init{}, load{}, setup{}, prompt{}, interval{}, first{}, total{}, trial{};
+    Count inputs{};
+};
 struct Settings {
     Count batch = 128, micro = 128;
     bool flash{};
@@ -28,14 +38,16 @@ struct Sample {
     Count min_limit{}, max_limit{}, peak_temp{}, peak_power{}, min_clock{}, max_clock{};
     int ac_start = -1, ac_end = -1;
     bool historical{};
+    double prompt_ms{}, load_ms{}, init_ms{};
 };
 
 struct Candidate {
     Plan plan;
     Settings settings;
-    double prediction{}; // relative cost only
+    double prediction{}; // objective cost
     std::vector<Sample> samples;
     bool failed{};
+    Forecast forecast;
 };
 struct Space {
     std::vector<Candidate> candidates;
@@ -43,7 +55,10 @@ struct Space {
     Bytes generated{}, excluded{};
     Count tokens{};
     Goal goal{};
+    Work work;
 };
+Forecast predict(const HardwareProfile&, const Plan&, Work);
+void diversify(Space&);
 Space generate(const HardwareProfile&, const Model&, const Request&, const Registry&,
                std::span<const Acceleration>, Goal, Work);
 
