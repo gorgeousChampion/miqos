@@ -457,6 +457,8 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
     auto result = gguf::inspect(path);
     if (auto* error = std::get_if<gguf::Error>(&result)) throw std::runtime_error(error->message);
     Model model{"Local model", std::get<gguf::Inspection>(std::move(result)), {}, 0};
+    if (model.info.inventory || (model.info.split && model.info.split->count > 1))
+        throw std::runtime_error("MoE and split models are planning only. No verified execution adapter.");
     if (r.task == Task::completion && model.info.file_bytes == 19077344) model.revision = digest(file.get());
 #ifdef MIQOS_PROBE
     const auto plan_start = probe::now();
@@ -487,11 +489,7 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
     if (r.limits.gpu.cap_bytes && r.limits.ram.cap_bytes) {
         if (allow_vk) proof = probe_vulkan(hw.gpu);
         if (allow_cuda) {
-            wchar_t system[MAX_PATH]{};
-            const auto length = GetSystemDirectoryW(system, MAX_PATH);
-            const bool driver = length && length < MAX_PATH &&
-                fs::is_regular_file(fs::path(system) / L"nvcuda.dll");
-            if (driver) {
+            if (cuda_driver_present()) {
                 for (const auto& gpu : hw.gpu.adapters) {
                     if (gpu.vendor_id != 0x10de || gpu.physical_adapter_count != 1u) continue;
                     proof.push_back({gpu.adapter_luid, gpu.vendor_id, Target::cuda, Support::experimental,

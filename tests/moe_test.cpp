@@ -1,4 +1,7 @@
 #include "planning_fixture.hpp"
+#include "optimizer.hpp"
+
+#include <regex>
 
 #include <fstream>
 #include <iostream>
@@ -80,5 +83,95 @@ int main(int argc, char** argv) {
     CHECK(combined.shard_data_offsets.size() == 2 && combined.tensors.back().shard == 1);
     CHECK(combined.inventory->blocks.at(0).packed == 2048 && combined.weight_bytes == 2048);
     CHECK(combined.file_bytes == combined.data_offset + combined.weight_bytes && combined.stored_elements == 512);
+    using namespace planning;
+    auto hw = planning_fixture::machine();
+    auto req = planning_fixture::request();
+    auto registry = default_registry();
+    std::vector<Acceleration> devices{planning_fixture::add_gpu(hw)};
+    devices.push_back(devices.front());
+    devices.back().target = Target::cuda;
+    const auto qwen = std::get<gguf::Inspection>(parse(planning_fixture::file(true, false, true)));
+    CHECK(qwen.shared_experts == 1 && qwen.shared_width == 256);
+    CHECK(qwen.inventory->blocks.at(1).shared == 3 * 256 * 144 + 1024);
+    Model model{"synthetic", qwen, "test"};
+    const auto query = [&] { return recommend(hw, {&model, 1}, req, registry, devices); };
+    Plan cpu, full, split_plan, partial;
+    const auto report = recommend(hw, {&model, 1}, req, registry, devices, [&](const Plan& p) {
+        const auto& k = p.key;
+        if (p.target == Target::cpu) cpu = p;
+        if (p.target != Target::cuda || !k.cache_on_device) return;
+        if (k.gpu_layers == 4 && !k.cpu_expert_layers) full = p;
+        if (k.gpu_layers == 4 && k.cpu_expert_layers == 4) split_plan = p;
+        if (k.gpu_layers == 2 && k.cpu_expert_layers == 3) partial = p;
+    });
+    CHECK(report.plans.size() == 3 && cpu.routing && full.routing && split_plan.routing && partial.routing);
+    const auto all_routed = 4 * b.packed;
+    CHECK(cpu.costs.host_weights == qwen.weight_bytes && cpu.routing->host_routed == all_routed);
+    CHECK(full.costs.device_weights - split_plan.costs.device_weights == all_routed);
+    CHECK(split_plan.costs.host_weights == qwen.inventory->embedding + all_routed);
+    CHECK(split_plan.costs.device_weights + split_plan.costs.host_weights == qwen.weight_bytes);
+    CHECK(split_plan.routing->host_active == all_routed / 2 + 144);
+    CHECK(cpu.routing->host_active == split_plan.routing->host_active + split_plan.routing->device_active);
+    CHECK(cpu.routing->active_elements == qwen.stored_elements - 256 * 255 - 4 * 3 * 512 * 256 * 2);
+    CHECK(split_plan.routing->crossings == 9 && split_plan.routing->transfer_bytes == 9 * 1024);
+    CHECK(partial.routing->device_routed == b.packed && partial.routing->host_routed == 3 * b.packed);
+    const auto spec = static_placement(partial);
+    CHECK(spec && spec->cpu_patterns.size() == 1 && spec->n_gpu_layers == 3 && spec->no_host);
+    const std::regex pattern(spec->cpu_patterns.front());
+    CHECK(std::regex_search("blk.2.ffn_gate_exps.weight", pattern));
+    CHECK(!std::regex_search("blk.2.ffn_gate_shexp.weight", pattern));
+    CHECK(!std::regex_search("blk.12.ffn_gate_exps.weight", pattern));
+    CHECK(static_placement(cpu)->cpu_patterns.empty() && static_placement(full)->cpu_patterns.empty());
+    partial.key.build = "unverified";
+    CHECK(!static_placement(partial));
+    const auto& c = *split_plan.routing;
+    CHECK(c.staging == split_plan.allocation.non_local_bytes && c.pageable_weights == c.file_backed_host);
+    CHECK(c.copy_commit == split_plan.allocation.host_bytes + split_plan.allocation.local_bytes + c.staging);
+    CHECK(c.mapped_commit + c.file_backed_host == c.copy_commit && c.mapped_virtual == qwen.file_bytes);
+    const auto forecast = [&](const Plan& p) { return optimization::predict(hw, p, {4096, 12}); };
+    CHECK(forecast(split_plan).interval > forecast(full).interval && forecast(full).prompt > 0);
+    CHECK(explain(split_plan, req, true).find("Planning only") != std::string::npos);
+    req.validated_only = true;
+    CHECK(query().plans.empty());
+    req.validated_only = false;
+    req.commit_limit = 1;
+    CHECK(query().plans.empty());
+    req.commit_limit.reset();
+    req.require_gpu = true;
+    req.limits.gpu.cap_bytes = mib;
+    CHECK(query().plans.empty());
+    req.require_gpu = false;
+    CHECK(query().plans.size() == 1);
+    req.limits.ram.cap_bytes = mib;
+    CHECK(query().plans.empty());
+    req = planning_fixture::request();
+    hw.ram.available_bytes = mib;
+    CHECK(query().plans.empty());
+    hw.ram.available_bytes = 12288 * mib;
+    model.info.active_experts = 1;
+    const auto fewer = query().plans.front();
+    CHECK(fewer.routing->active_elements < c.active_elements);
+    CHECK(fewer.costs.host_weights + fewer.costs.device_weights == qwen.weight_bytes);
+    model.info.active_experts.reset();
+    CHECK(query().plans.empty());
+    model.info = qwen;
+    model.info.shared_width.reset();
+    CHECK(query().plans.empty());
+    model.info = qwen;
+    model.info.tensors.back().dimensions[1]++;
+    CHECK(query().plans.empty());
+    model.info = qwen;
+    model.info.leading_dense = 1;
+    CHECK(query().plans.empty());
+    model.info = info;
+    CHECK(query().plans.empty());
+    model.info = packed;
+    model.info.expert_feed_forward.reset();
+    CHECK(!query().plans.empty()); // Mixtral-style width
+    model.info.experts.reset();
+    CHECK(query().plans.empty());
+    model.info = planning_fixture::model(true, true).info;
+    const auto tied = query().plans.front();
+    CHECK(tied.routing->active_elements == packed.stored_elements - 256 * 255 - 4 * 3 * 512 * 256 * 2);
     return 0;
 }

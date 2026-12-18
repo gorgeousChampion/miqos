@@ -143,6 +143,25 @@ struct Registry {
 // Windows-only discovery, called only for a requested GPU plan.
 [[nodiscard]] std::vector<Acceleration> probe_vulkan(const GpuProfile& adapters);
 
+// Resident payload, logical per-token traffic and alternative backing scenarios.
+// The mapping scenario never discounts the physical memory allowance.
+struct MoeCost {
+    Bytes experts{}, selected{}, active_elements{};
+    Bytes host_routed{}, device_routed{}, host_active{}, device_active{};
+    Bytes host_elements{}, device_elements{}, transfer_bytes{};
+    Count crossings{};
+    Bytes mapped_virtual{}, file_backed_host{}, pageable_weights{}, staging{};
+    Bytes copy_commit{}, mapped_commit{}; // conservative incl. possible WDDM backing
+};
+
+// A future adapter binds these fixed patterns to verified CPU buffer handles
+// and appends a null sentinel. No user-supplied expressions or library handles.
+struct StaticPlacement {
+    Count n_gpu_layers{};
+    bool offload_kqv{}, no_host{};
+    std::vector<std::string> cpu_patterns;
+};
+
 struct Plan {
     Key key;
     std::string model, architecture, quantization, device, dependency, evidence;
@@ -157,8 +176,12 @@ struct Plan {
     std::optional<Calibration> measured;
     bool moe = false, integrated = false, advanced = false;
     double cache_bytes_per_element{};
+    std::optional<MoeCost> routing;
     double pressure{}; // largest fraction of an authorized pool consumed
 };
+
+[[nodiscard]] std::optional<StaticPlacement> static_placement(const Plan& plan);
+[[nodiscard]] bool cuda_driver_present();
 
 struct Rejection {
     std::string subject, reason;

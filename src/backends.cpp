@@ -9,7 +9,7 @@ Registry default_registry() {
     cpu.dependency = "Windows x64 package with AVX2/FMA CPU backend";
     cpu.dependency_download = 30'597'316; // b13361 Vulkan archive contains both backends
     cpu.status = Support::experimental;
-    cpu.architectures = {"llama", "qwen2", "qwen3", "qwen3moe"};
+    cpu.architectures = {"llama", "qwen2", "qwen3", "qwen2moe", "qwen3moe"};
     cpu.tokenizers = {"llama", "gpt2"};
     cpu.encodings = {"F32","F16","BF16","Q4_0","Q4_1","Q5_0","Q5_1","Q8_0",
                      "Q2_K","Q3_K","Q4_K","Q5_K","Q6_K"};
@@ -42,7 +42,7 @@ Registry default_registry() {
     cuda.techniques.resize(1);
     for (const auto id : {Cache::bf16, Cache::q8_f16, Cache::q8, Cache::q8_q4})
         cuda.techniques.push_back({id, Support::experimental, "qwen2"});
-    cuda.host_experts = false;
+    cuda.host_experts = true; // static planning only
     cpu.techniques.push_back({Cache::q8_f16,Support::experimental});
 
     // This external engine uses pack-specific placement. Only a scoped

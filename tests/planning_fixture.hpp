@@ -51,20 +51,25 @@ inline Request request() {
 }
 
 // Exercise the actual reader. Payload contents have no inference meaning.
-inline std::string file(bool moe = false, bool tied = false) {
+inline std::string file(bool moe = false, bool tied = false, bool shared = false) {
     using namespace fixture;
-    auto metadata = arch() + field("general.name", 8, text("Example Instruct")) +
+    const std::string architecture = shared ? "qwen2moe" : "llama";
+    auto metadata = arch(architecture) + field("general.name", 8, text("Example Instruct")) +
         field("general.license", 8, text("mit")) + field("general.file_type", 4, u32(15)) +
         field("general.quantization_version", 4, u32(2)) +
         field("tokenizer.ggml.model", 8, text("llama")) +
         field("tokenizer.ggml.tokens", 9, u32(8) + u64(256));
     for (int i = 0; i < 256; ++i) metadata += text(std::to_string(i));
-    metadata += field("llama.context_length", 4, u32(8192)) +
-        field("llama.embedding_length", 4, u32(256)) + field("llama.block_count", 4, u32(4)) +
-        field("llama.attention.head_count", 4, u32(2)) + field("llama.attention.head_count_kv", 4, u32(2)) +
-        field("llama.feed_forward_length", 4, u32(512));
-    if (moe) metadata += field("llama.expert_count", 4, u32(4)) +
-        field("llama.expert_used_count", 4, u32(2)) + field("llama.expert_feed_forward_length", 4, u32(512));
+    metadata += field(architecture + ".context_length", 4, u32(8192)) +
+        field(architecture + ".embedding_length", 4, u32(256)) + field(architecture + ".block_count", 4, u32(4)) +
+        field(architecture + ".attention.head_count", 4, u32(2)) + field(architecture + ".attention.head_count_kv", 4, u32(2)) +
+        field(architecture + ".feed_forward_length", 4, u32(512));
+    if (moe) metadata += field(architecture + ".expert_count", 4, u32(4)) +
+        field(architecture + ".expert_used_count", 4, u32(2)) + field(architecture + ".expert_feed_forward_length", 4, u32(512));
+    if (shared) {
+        metadata += field(architecture + ".expert_shared_count", 4, u32(1)) +
+            field(architecture + ".expert_shared_feed_forward_length", 4, u32(256));
+    }
     std::string directory;
     U64 count = 0, payload = 0;
     const auto add = [&](std::string name, std::initializer_list<U64> dims, U32 type = 12) {
@@ -83,6 +88,12 @@ inline std::string file(bool moe = false, bool tied = false) {
             add(b + name + ".weight", {256, 256}, i == 3 ? 14 : 12);
         add(b + "attn_norm.weight", {256}, 0);
         add(b + "ffn_norm.weight", {256}, 0);
+        if (shared) {
+            for (const auto n : {"attn_q.bias", "attn_k.bias", "attn_v.bias", "ffn_gate_inp_shexp.weight"})
+                add(b + n, {256}, 0);
+            for (const auto n : {"ffn_down_shexp.weight", "ffn_up_shexp.weight", "ffn_gate_shexp.weight"})
+                add(b + n, {256, 256});
+        }
         if (moe) {
             add(b + "ffn_gate_inp.weight", {256, 4}, 0);
             add(b + "ffn_down_exps.weight", {512, 256, 4});
@@ -94,7 +105,7 @@ inline std::string file(bool moe = false, bool tied = false) {
             add(b + "ffn_up.weight", {256, 512});
         }
     }
-    return pad(header(count, moe ? 16 : 13) + metadata + directory) + std::string(payload, '\0');
+    return pad(header(count, shared ? 18 : moe ? 16 : 13) + metadata + directory) + std::string(payload, '\0');
 }
 
 inline Model model(bool moe = false, bool tied = false) {

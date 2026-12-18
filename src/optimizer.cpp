@@ -98,6 +98,34 @@ Forecast predict(const HardwareProfile& h, const Plan& p, Work w) {
                              + fraction / (device * (cuda ? 32. : 24.)));
     const double pipeline = p.target == Target::vulkan ? layers * fraction * (w.resident ? 0 : 16.) : 0;
     f.prompt = std::max(stream * batches, compute_ms) + batches * (kv + overhead) + pipeline;
+    if (p.routing) {
+        const auto& r = *p.routing;
+        // Ranking scenarios only. Model one read per selected slice and
+        // two operations per active element. Effective compute is unknown.
+        const double cpu_ops = 32e6 * compute * clock;
+        const double gpu_ops = (cuda ? 6000e6 : 3000e6) * limit;
+        const auto work_ms = [&](double host_bytes, double device_bytes, double n) {
+            return std::max(host_bytes / host, 2 * n * double(r.host_elements) / cpu_ops)
+                 + std::max(device_bytes / device, 2 * n * double(r.device_elements) / gpu_ops);
+        };
+        const double transfer = p.integrated ? 0 : double(r.transfer_bytes) / 8e6;
+        const double sync = .02 * r.crossings;
+        f.interval = work_ms(double(r.host_active), double(r.device_active), 1)
+                   + kv + overhead + transfer + sync;
+        // High fanout scenario. At most min(E, k*n) distinct experts
+        // per microbatch. Actual token routes may overlap substantially.
+        const auto prefill = [&](Count n) {
+            const auto extra_slices = std::min(r.experts, n * r.selected) - r.selected;
+            const auto read = [&](Bytes active, Bytes routed) {
+                return double(active) + double(routed / r.experts) * double(extra_slices);
+            };
+            return work_ms(read(r.host_active, r.host_routed),
+                           read(r.device_active, r.device_routed), n)
+                 + kv + overhead + n * transfer + sync;
+        };
+        f.prompt = pipeline + (f.inputs / 128) * prefill(128);
+        if (f.inputs % 128) f.prompt += prefill(f.inputs % 128);
+    }
     f.init = 60 + (gpu ? 200 : 0) + double(p.dependency_download.value_or(0)) / 1e6;
     f.load = 10 + weights / 2e6 + double(m.device_weights) / (cuda ? 10e6 : 6e6);
     f.setup = 5 + (double(m.host_cache) + double(m.device_cache)) / 8e6;

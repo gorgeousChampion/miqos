@@ -43,6 +43,11 @@ bool preferred(const Plan& a, const Plan& b, const Request& r) {
     if (a.key.context != b.key.context) return a.key.context > b.key.context;
     if (r.priority == Priority::balanced && quality(a) != quality(b)) return quality(a) > quality(b);
     const auto offload = [](const Plan& p) {
+        if (p.routing) {
+            const auto& r = *p.routing;
+            const auto active = static_cast<double>(r.device_active);
+            return active / (active + static_cast<double>(r.host_active));
+        }
         const auto device = static_cast<double>(p.costs.device_weights);
         return device / (device + static_cast<double>(p.costs.host_weights));
     };
@@ -236,7 +241,7 @@ struct Search {
             base.download_bytes = model.download_bytes;
             base.file_bytes = info.file_bytes;
             base.target = engine.target;
-            base.status = engine.status == Support::validated && technique.status == Support::validated &&
+            base.status = !l.moe && info.shard_data_offsets.empty() && engine.status == Support::validated && technique.status == Support::validated &&
                 (!proof || proof->status == Support::validated) ? Support::validated : Support::experimental;
             base.parameters = info.stored_elements;
             base.weight_bits = l.bits;
@@ -245,6 +250,7 @@ struct Search {
             base.cache_bytes_per_element = (share(format->key.bytes, format->key.elements) +
                                              share(format->value.bytes, format->value.elements)) / 2;
             base.evidence = l.suitability + (proof ? " " + proof->evidence + "." : "");
+            if (!info.shard_data_offsets.empty()) base.evidence += " Complete shard set. Planning only.";
             base.key = {model.revision, engine.id, engine.revision, request.machine_revision,
                         request.workload_revision, method, label, request.task,
                         request.context, request.sequences, threads, l.layers, 0, 0, std::nullopt, false};
@@ -272,6 +278,7 @@ struct Search {
                             key.cache_on_device = cache != 0;
                             try {
                                 candidate.costs = detail::estimate(info, l, engine, technique, key, gpu);
+                                if (l.moe) candidate.routing = detail::routing_cost(info, l, candidate);
                             } catch (const Missing& e) {
                                 reason = e.reason;
                                 continue;

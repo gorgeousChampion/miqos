@@ -363,3 +363,22 @@ for planning. A router can change its selection every token. Never scale
 resident bytes by the active fraction. Release reader and synthetic shard
 tests passed 6/6. Revisit strict matching with documented exporter variants
 and actual split files.
+
+## 6D.2A - Static placement and routed work
+
+Pinned b13361 common/arg.cpp and common/common.h lower cpu-moe and
+n-cpu-moe to CPU buffer overrides. Model the GPU suffix including output,
+then override whole packed routed projections on overlapping prefix blocks.
+Keep shared branches and routers with the block. Accept only complete uniform
+layouts. Keep dynamic cache fields disabled and reject MoE and split execution
+until locked files, package bindings, device allocation and numerical parity
+can be tested together. The overriding patterns are typed plan output only.
+
+Model copy and hypothetical file-backed commit separately. A mapping provides
+no residency discount. WDDM staging is one allocation checked against both
+caps. Use quantized active bytes and per-pool element counts for hypothetical
+ranking, with a high-fanout prefill scenario. Existing dense forecasts would
+charge inactive experts and split traffic by layer count. Replace MoE
+heuristics only with matched prompt, routing, power and device observations.
+Targeted Release checks passed 10/10 including changing budgets and all
+routed weights on CPU with shared branches on GPU.

@@ -38,7 +38,7 @@ std::string explain(const Plan& p, const Request& request, bool technical, bool 
         else out << "Keeping all blocks on the GPU reduces transfers but uses more video memory.";
         out << '\n';
     }
-    if (p.moe) out << "Keep experts from the first " << k.cpu_expert_layers
+    if (p.moe) out << "Planning only. Keep routed experts from the first " << k.cpu_expert_layers
                    << " blocks on the CPU. All stored experts count toward memory.\n";
     out << "Allow " << k.context << " tokens per conversation, including the reply, for "
         << k.sequences << (k.sequences == 1 ? " conversation." : " simultaneous conversations.")
@@ -84,6 +84,24 @@ std::string explain(const Plan& p, const Request& request, bool technical, bool 
             << "  buffers " << c.host_buffers << " / " << c.device_buffers
             << ", engine " << c.host_engine << " / " << c.device_engine
             << ", non-local " << c.non_local << '\n';
+        if (p.routing) {
+            const auto& r = *p.routing;
+            out << "  Routed " << r.selected << " of " << r.experts << " per block, stored elements "
+                << p.parameters << ", active element proxy " << r.active_elements << '\n'
+                << "  Resident routed weights " << r.host_routed << " / " << r.device_routed
+                << ", logical active weights per token " << r.host_active << " / " << r.device_active << '\n'
+                << "  Hidden-state transfer proxy " << r.transfer_bytes << " bytes/token over "
+                << r.crossings << " crossings. Routing reuse, paging and throughput unknown.\n"
+                << "  Copy scenario host weights " << r.pageable_weights << " (assumed pageable), "
+                << "shared staging " << r.staging << " (potentially pinned). Commit envelope "
+                << r.copy_commit << " including graphics backing.\n"
+                << "  Hypothetical mmap virtual " << r.mapped_virtual << ", file-backed host weights "
+                << r.file_backed_host << ", commit envelope " << r.mapped_commit
+                << ". No physical memory discount.\n";
+            if (const auto spec = static_placement(p))
+                out << "  b13361 n_gpu_layers " << spec->n_gpu_layers << ", static CPU overrides "
+                    << spec->cpu_patterns.size() << ". Shared branches follow block placement.\n";
+        }
         if (p.target != Target::external) out << "  Planned microbatch at most 128 tokens\n";
         if (k.luid) out << "  Adapter LUID 0x" << std::hex << *k.luid << std::dec
                         << ", output projection on " << (k.output_on_device ? "GPU" : "CPU") << '\n';

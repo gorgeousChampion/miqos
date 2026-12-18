@@ -67,6 +67,24 @@ std::optional<MemoryRequest> Footprint::allocation(std::optional<Bytes> luid) co
     }
 }
 
+std::optional<StaticPlacement> static_placement(const Plan& p) {
+    const auto& k = p.key;
+    if (!p.moe || !p.routing || k.build != "b13361" || p.target == Target::external ||
+        !k.layers || k.layers > 256 || k.gpu_layers > k.layers ||
+        (p.target == Target::cpu) != (k.gpu_layers == 0) ||
+        bool(k.luid) != bool(k.gpu_layers) || k.output_on_device != bool(k.luid) ||
+        (k.cache_on_device && !k.luid) || k.cpu_expert_layers > k.layers ||
+        k.cpu_expert_layers < k.layers - k.gpu_layers) return {};
+    StaticPlacement spec{k.gpu_layers + Count(k.output_on_device), k.cache_on_device,
+                         p.target == Target::cuda, {}};
+    // Only the overlap with GPU blocks needs a CPU override. Keep router
+    // and shared branch on the block's device.
+    for (Count i = k.layers - k.gpu_layers; i < k.cpu_expert_layers; ++i)
+        spec.cpu_patterns.push_back("^blk\\." + std::to_string(i) +
+            R"(\.ffn_(up|down|gate)_exps\.weight$)");
+    return spec;
+}
+
 namespace detail {
 namespace {
 std::string task_evidence(const gguf::Inspection& m, Task task) {
@@ -108,7 +126,7 @@ Layout analyze(const Model& model, const Request& request) {
     Layout l;
     if (m.split && m.split->count > 1) throw Missing{"A single shard cannot establish whole-model costs."};
     if (m.architecture != "llama" && m.architecture != "qwen2" &&
-        m.architecture != "qwen3" && m.architecture != "qwen3moe")
+        m.architecture != "qwen3" && m.architecture != "qwen3moe" && m.architecture != "qwen2moe")
         throw Missing{"No placement model for this architecture.", Support::unsupported};
     if (m.artifact_type && *m.artifact_type != "model") {
         throw Missing{"This artifact is not a standalone model.", Support::unsupported};
@@ -142,7 +160,13 @@ Layout analyze(const Model& model, const Request& request) {
     if (!l.kv_heads || l.heads % l.kv_heads || !l.key_width || !l.value_width ||
         l.key_width > 1024 || l.value_width > 1024) throw Missing{"Unsupported attention geometry."};
     l.moe = m.experts.has_value();
-    if (l.moe && m.architecture != "llama" && m.architecture != "qwen3moe")
+    const bool shared = m.architecture == "qwen2moe";
+    if ((!l.moe && (m.inventory || m.expert_feed_forward || m.shared_width)) ||
+        m.leading_dense.value_or(0) || m.expert_groups.value_or(0) || m.groups_used.value_or(0) ||
+        (shared && (!m.shared_width.value_or(0) || *m.shared_width > 1048576 ||
+                    m.shared_experts.value_or(1) != 1)) ||
+        (!shared && (m.shared_experts.value_or(0) || m.shared_width.value_or(0))) ||
+        (l.moe && !shared && m.architecture != "llama" && m.architecture != "qwen3moe"))
         throw Missing{"Unsupported expert layout.", Support::unsupported};
     l.active = m.active_experts.value_or(1);
     if (l.moe != m.active_experts.has_value() || (m.architecture.ends_with("moe") && !l.moe) ||
@@ -150,16 +174,22 @@ Layout analyze(const Model& model, const Request& request) {
         throw Missing{"Expert count and active expert count must both be known and consistent."};
     }
     l.ffn = *m.feed_forward;
+    // Mixtral uses the Llama FFN width. Require all projections to agree.
+    const auto expert_width = m.expert_feed_forward.value_or(m.architecture == "llama" ? l.ffn : 0);
     if (l.moe) {
-        if (!m.expert_feed_forward || !*m.expert_feed_forward) throw Missing{"Missing expert width."};
-        l.ffn = add(l.ffn, mul(*m.expert_feed_forward, l.active));
+        if (!expert_width || expert_width > 1048576 ||
+            (m.architecture == "llama" && expert_width != l.ffn)) throw Missing{"Inconsistent expert width."};
+        l.ffn = add(std::max(l.ffn, m.shared_width.value_or(0)), mul(expert_width, l.active));
+        l.block_elements.resize(l.layers + 1);
+        l.expert_elements.resize(l.layers + 1);
     }
     l.prefix.resize(l.layers + 1);
     l.expert_prefix.resize(l.layers + 1);
     std::vector<unsigned> seen(l.layers);
     unsigned required = 511;
     if (l.moe) required |= 512;
-    if (m.architecture == "qwen2") required |= 1024 | 2048 | 4096;
+    if (shared) required |= 32768 | 65536 | 131072 | 262144;
+    if (m.architecture == "qwen2" || shared) required |= 1024 | 2048 | 4096;
     if (m.architecture.starts_with("qwen3")) required |= 8192 | 16384;
     Bytes total = 0;
     l.bits = 32;
@@ -180,6 +210,7 @@ Layout analyze(const Model& model, const Request& request) {
             l.vocab = t.dimensions[1];
         } else if (name == "output.weight" || name == "output_norm.weight") {
             l.output = add(l.output, t.bytes);
+            l.output_elements = add(l.output_elements, t.elements);
             if (name == "output.weight") {
                 shape(l.width, *m.vocabulary);
                 l.output_present = true;
@@ -193,17 +224,20 @@ Layout analyze(const Model& model, const Request& request) {
             if (dot == name.npos) throw Missing{"Invalid block identifier."};
             Count index{};
             const auto parsed = std::from_chars(name.data(), name.data() + dot, index);
-            if (parsed.ec != std::errc{} || parsed.ptr != name.data() + dot || index >= l.layers)
+            if (parsed.ec != std::errc{} || parsed.ptr != name.data() + dot || index >= l.layers ||
+                (dot > 1 && name.front() == '0'))
                 throw Missing{"Layer index disagrees with the model directory."};
             name.remove_prefix(dot + 1);
             l.prefix[index + 1] = add(l.prefix[index + 1], t.bytes);
+            if (l.moe) l.block_elements[index + 1] = add(l.block_elements[index + 1], t.elements);
             const auto mark = [&](unsigned flag, Bytes x, Bytes y = 0, Bytes z = 0) {
                 shape(x, y, z);
                 if (!(required & flag) || (seen[index] & flag)) throw Missing{"Unexpected block tensor."};
                 seen[index] |= flag;
             };
             const auto experts = m.experts.value_or(0);
-            const auto ff = l.moe ? *m.expert_feed_forward : l.ffn;
+            const auto ff = l.moe ? expert_width : l.ffn;
+            const auto sw = m.shared_width.value_or(0);
             if (name == "attn_q.weight") mark(1, l.width, l.key_width * l.heads);
             else if (name == "attn_k.weight") mark(2, l.width, l.key_width * l.kv_heads);
             else if (name == "attn_v.weight") mark(4, l.width, l.value_width * l.kv_heads);
@@ -219,8 +253,15 @@ Layout analyze(const Model& model, const Request& request) {
             else if (name == "attn_v.bias") mark(4096, l.value_width * l.kv_heads);
             else if (name == "attn_q_norm.weight") mark(8192, l.key_width);
             else if (name == "attn_k_norm.weight") mark(16384, l.key_width);
+            else if (name == "ffn_gate_inp_shexp.weight") mark(32768, l.width);
+            else if (name == "ffn_gate_shexp.weight") mark(65536, l.width, sw);
+            else if (name == "ffn_up_shexp.weight") mark(131072, l.width, sw);
+            else if (name == "ffn_down_shexp.weight") mark(262144, sw, l.width);
             else throw Missing{"Unmodeled block tensor.", Support::unsupported};
             if (name.ends_with("_exps.weight")) {
+                if (!experts || t.bytes % experts || t.elements % experts)
+                    throw Missing{"Uneven packed expert slices."};
+                l.expert_elements[index + 1] = add(l.expert_elements[index + 1], t.elements);
                 l.expert_prefix[index + 1] = add(l.expert_prefix[index + 1], t.bytes);
             }
         } else throw Missing{"Unmodeled global tensor.", Support::unsupported};
@@ -232,10 +273,55 @@ Layout analyze(const Model& model, const Request& request) {
     if (l.bits < request.min_weight_bits) throw Missing{"Weight precision falls below your minimum.", Support::unsupported};
     if (l.bits < 16 && m.quantization_version != 2u) throw Missing{"Unknown quantization version."};
     for (Count i = 1; i <= l.layers; ++i) {
+        if (l.moe) {
+            l.block_elements[i] = add(l.block_elements[i], l.block_elements[i - 1]);
+            l.expert_elements[i] = add(l.expert_elements[i], l.expert_elements[i - 1]);
+        }
         l.prefix[i] = add(l.prefix[i], l.prefix[i - 1]);
         l.expert_prefix[i] = add(l.expert_prefix[i], l.expert_prefix[i - 1]);
     }
     return l;
+}
+
+MoeCost routing_cost(const gguf::Inspection& m, const Layout& l, const Plan& p) {
+    const auto& k = p.key;
+    const auto& c = p.costs;
+    const Count first = l.layers - k.gpu_layers;
+    const Count boundary = k.cpu_expert_layers;
+    MoeCost cost;
+    cost.experts = *m.experts;
+    cost.selected = l.active;
+    cost.host_routed = l.expert_prefix[boundary];
+    cost.device_routed = l.expert_prefix.back() - cost.host_routed;
+    const auto active = [&](Bytes n) { return mul(n / cost.experts, cost.selected); };
+    // Embedding lookup reads one row. A tied classifier still reads the full table.
+    const auto split = [&](const auto& all, const auto& routed, Bytes row, Bytes output) {
+        const auto dense = all[first] - routed[first];
+        const auto host = add(add(dense, row), active(routed[boundary]));
+        const auto device = add(all.back() - routed.back() - dense, active(routed.back() - routed[boundary]));
+        if (!l.output_present) output = add(output, mul(row, l.vocab));
+        return std::pair{add(host, k.output_on_device ? 0 : output),
+                         add(device, k.output_on_device ? output : 0)};
+    };
+    const auto bytes = split(l.prefix, l.expert_prefix, l.embedding / l.vocab, l.output);
+    const auto elements = split(l.block_elements, l.expert_elements, l.width, l.output_elements);
+    cost.host_active = bytes.first;
+    cost.device_active = bytes.second;
+    cost.host_elements = elements.first;
+    cost.device_elements = elements.second;
+    cost.active_elements = add(elements.first, elements.second);
+    // One hidden vector at the host/GPU boundary and a round trip per
+    // split FFN. Excludes route indices, logits and device-specific copies.
+    cost.crossings = Count(k.gpu_layers != 0) + 2 * (boundary - first);
+    cost.transfer_bytes = mul(mul(4, l.width), cost.crossings);
+    cost.mapped_virtual = m.file_bytes;
+    cost.pageable_weights = cost.file_backed_host = c.host_weights;
+    cost.staging = k.luid ? c.non_local : 0;
+    const auto allocation = c.allocation(k.luid);
+    if (!allocation) throw Overflow{};
+    cost.copy_commit = add(add(allocation->host_bytes, allocation->local_bytes), allocation->non_local_bytes);
+    cost.mapped_commit = cost.copy_commit - cost.file_backed_host;
+    return cost;
 }
 
 Footprint estimate(const gguf::Inspection& m, const Layout& l, const Backend& engine,

@@ -78,6 +78,14 @@ struct Session {
 };
 } // namespace
 
+bool cuda_driver_present() {
+    wchar_t system[MAX_PATH]{};
+    const auto length = GetSystemDirectoryW(system, MAX_PATH);
+    std::error_code error;
+    return length && length < MAX_PATH &&
+        std::filesystem::is_regular_file(std::filesystem::path(system) / L"nvcuda.dll", error);
+}
+
 std::vector<Acceleration> probe_vulkan(const GpuProfile& adapters) {
     std::vector<Acceleration> result;
     if (adapters.adapters.empty()) return result;
