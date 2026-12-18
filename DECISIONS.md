@@ -472,3 +472,13 @@ uniform expected fanout for prefill. Dense, shared and router weights count
 on their block device. No residency discount for sparse activation.
 Benchmark 020 shows large speed ratio errors on this hardware. Avoid fitting
 new hardware constants to one model or assuming measured transfer rates.
+
+## 6D.2D independent evaluation
+
+Freeze 021 before inference. Use separate held-out text, fixed 020 splits,
+direct b13361 reference calls within guarded workers, and ordinary optimizer
+economics at ten requests. Keep automatic placement experimental. Do not
+fit forecasts on held-out rows or pool older prompts. Separate content
+failures from numerical disagreements and abstain from regret scoring
+where quality or length makes a comparison invalid. Revisit promotion
+only with repeated independent evidence. See docs/benchmarks/021-plan.md.

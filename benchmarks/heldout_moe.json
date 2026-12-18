@@ -1,0 +1,38 @@
+[
+  [
+    "fact",
+    24,
+    "At the coastal museum the bronze anchor is in gallery seven. The compass is in gallery four. Which gallery holds the anchor? Answer with the number word only.\nAnswer:",
+    "seven"
+  ],
+  [
+    "positions",
+    32,
+    "Station Cedar stores chalk. Monday is the cleaning day. The west wing is closed. Station Birch stores thread. Maps are by the window. Return keys to the front desk. Station Maple stores wax. List the materials at Cedar, Birch and Maple in that order. Use only three words separated by commas.\nAnswer:",
+    "chalk, thread, wax"
+  ],
+  [
+    "format",
+    16,
+    "Write the word below in uppercase surrounded by square brackets. Return nothing else.\nlantern\nAnswer:",
+    "[LANTERN]"
+  ],
+  [
+    "math",
+    24,
+    "A basket contains 17 apricots. Six are eaten and four more are added. How many apricots remain? Respond only with digits.\nAnswer:",
+    "15"
+  ],
+  [
+    "long",
+    64,
+    "Write a short paragraph about a lighthouse keeper preparing for a storm. Include a lamp and a radio. Use at least three complete sentences.\nParagraph:",
+    ""
+  ],
+  [
+    "chat",
+    48,
+    "User: I need to reschedule our Tuesday coffee to Friday at noon.\nAssistant: I can help draft a message.\nUser: Please write the friendly message in one sentence and mention the new day and time.\nAssistant:",
+    ""
+  ]
+]
