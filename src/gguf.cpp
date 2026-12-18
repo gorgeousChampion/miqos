@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <charconv>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -186,7 +187,7 @@ void skip_values(Reader& r, Type type, U64 count) {
 
 struct Field {
     Type type;
-    U64 value = 0;
+    U64 value = 0, begin = 0, length = 0;
 };
 using Fields = std::map<std::string, Field, std::less<>>;
 
@@ -200,6 +201,7 @@ Fields metadata(Reader& r, Inspection& info) {
         const auto type = read_type(r);
         auto [it, inserted] = fields.emplace(std::move(key), Field{type});
         if (!inserted) invalid("Duplicate metadata key");
+        it->second.begin = r.position();
         auto& value = it->second.value;
         if (it->first == "general.architecture") {
             if (type != Type::string) invalid("Architecture must be a string");
@@ -231,6 +233,7 @@ Fields metadata(Reader& r, Inspection& info) {
         } else {
             skip_values(r, type, 1);
         }
+        it->second.length = r.position() - it->second.begin;
     }
     return fields;
 }
@@ -292,18 +295,19 @@ void decode_metadata(Inspection& info, const Fields& fields, U64 tensors) {
             info.notes.emplace_back("Nonstandard cache geometry is unsupported");
         }
     }
-    auto number = [&](const char* suffix) -> Number {
+    auto number = [&](const char* suffix, bool allow_zero = false) -> Number {
         const auto key = arch + suffix;
         const auto it = fields.find(key);
         if (it == fields.end()) return std::nullopt;
-        const auto& [type, value] = it->second;
+        const auto type = it->second.type;
+        const auto value = it->second.value;
         if (type == Type::array) {
             compatible = false;
             info.notes.push_back("Unsupported per-layer metadata " + key);
             return std::nullopt;
         }
         if (type != Type::u32 && type != Type::u64) invalid("Wrong type for " + key);
-        if (value == 0) {
+        if (!value && !allow_zero) {
             compatible = false;
             info.notes.push_back("Zero dimension in " + key);
         }
@@ -317,6 +321,13 @@ void decode_metadata(Inspection& info, const Fields& fields, U64 tensors) {
     info.active_experts = number(".expert_used_count");
     info.feed_forward = number(".feed_forward_length");
     info.expert_feed_forward = number(".expert_feed_forward_length");
+    info.shared_experts = number(".expert_shared_count", true);
+    info.shared_width = number(".expert_shared_feed_forward_length", true);
+    info.leading_dense = number(".leading_dense_block_count", true);
+    info.expert_groups = number(".expert_group_count", true);
+    info.groups_used = number(".expert_group_used_count", true);
+    info.kv_lora_rank = number(".attention.kv_lora_rank");
+    info.sliding_window = number(".attention.sliding_window");
     if (!compatible || (info.split && info.split->count > 1) || !tensors) return;
     const auto& a = info.attention;
     if (!a.layers || !a.heads || !a.embedding) {
@@ -339,6 +350,7 @@ void read_tensors(Reader& r, Inspection& info, U64 count) {
     U64 end = 0;
     for (U64 i = 0; i < count; ++i) {
         Tensor tensor;
+        if (info.split) tensor.shard = info.split->index;
         tensor.name = r.name(64);
         if (!names.insert(tensor.name).second) invalid("Duplicate tensor name");
         tensor.rank = r.number<U32>();
@@ -385,23 +397,105 @@ void read_tensors(Reader& r, Inspection& info, U64 count) {
     }
 }
 
-} // namespace
-
-Result inspect(std::istream& input) {
-    try {
-        Reader reader(input);
-        Inspection info;
-        info.file_bytes = reader.size();
-        if (reader.number<U32>() != 0x46554747) invalid("Missing GGUF magic");
-        info.version = reader.number<U32>();
-        if (info.version != 2 && info.version != 3) {
-            unsupported("Expected little-endian GGUF version 2 or 3");
+// Classification uses names only. Planning separately requires exact dimensions
+// and a complete architecture-specific set of projections.
+void inventory(Inspection& info) {
+    if (!info.experts && !info.active_experts && !info.shared_experts &&
+        !info.architecture.ends_with("moe") &&
+        std::none_of(info.tensors.begin(), info.tensors.end(), [](const auto& t) {
+            return t.name.find("_exp") != t.name.npos || t.name.find("shexp") != t.name.npos ||
+                   t.name.find("ffn_gate_inp") != t.name.npos;
+        })) return;
+    auto& totals = info.inventory.emplace();
+    for (const auto& t : info.tensors) {
+        const auto charge = [&](U64& value) { value = add(value, t.bytes); };
+        std::string_view n = t.name;
+        if (n == "token_embd.weight") charge(totals.embedding);
+        else if (n == "output.weight" || n == "output_norm.weight") charge(totals.output);
+        else if (!n.starts_with("blk.")) charge(totals.other);
+        else {
+            n.remove_prefix(4);
+            U32 index{};
+            const auto [end, ec] = std::from_chars(n.data(), n.data() + n.size(), index);
+            if (ec != std::errc{} || end == n.data() + n.size() || *end != '.' ||
+                (info.attention.layers && index >= *info.attention.layers))
+                invalid("Invalid MoE block index");
+            n.remove_prefix(end - n.data() + 1);
+            auto& block = totals.blocks[index];
+            if (n.starts_with("attn_")) charge(block.attention);
+            else if (n.starts_with("ffn_gate_inp.") || n.starts_with("exp_probs_b."))
+                charge(block.router);
+            else if (n.starts_with("ffn_") && n.find("_shexp.") != n.npos) charge(block.shared);
+            else if (n.starts_with("ffn_") && n.ends_with("_exps.weight")) {
+                if (t.rank != 3 || (info.experts && *info.experts != t.dimensions[2]))
+                    invalid("Inconsistent packed expert axis");
+                charge(block.packed);
+            } else if (n.starts_with("ffn_") && n.ends_with(".weight")) {
+                n.remove_suffix(7);
+                const auto dot = n.find('.');
+                const auto base = n.substr(0, dot);
+                if (dot != n.npos && (base == "ffn_gate" || base == "ffn_down" || base == "ffn_up" ||
+                    base == "ffn_gate_exp" || base == "ffn_down_exp" || base == "ffn_up_exp")) {
+                    U32 expert{};
+                    const auto last = n.data() + n.size();
+                    const auto id = std::from_chars(n.data() + dot + 1, last, expert);
+                    if (id.ec != std::errc{} || id.ptr != last || t.rank != 2 ||
+                        (info.experts && expert >= *info.experts)) invalid("Invalid individual expert");
+                    charge(block.individual);
+                } else if (n == "ffn_down" || n == "ffn_gate" || n == "ffn_up" || n == "ffn_norm")
+                    charge(block.dense);
+                else charge(block.other);
+            } else charge(block.other);
         }
-        const auto count = reader.number<U64>();
-        info.metadata_count = reader.number<U64>();
-        if (count > max_tensors || info.metadata_count > max_keys) limit("Too many directory entries");
-        decode_metadata(info, metadata(reader, info), count);
-        read_tensors(reader, info, count);
+    }
+}
+
+Inspection directory(std::istream& input, Fields& fields) {
+    Reader reader(input);
+    Inspection info;
+    info.file_bytes = reader.size();
+    if (reader.number<U32>() != 0x46554747) invalid("Missing GGUF magic");
+    info.version = reader.number<U32>();
+    if (info.version != 2 && info.version != 3) {
+        unsupported("Expected little-endian GGUF version 2 or 3");
+    }
+    const auto count = reader.number<U64>();
+    info.metadata_count = reader.number<U64>();
+    if (count > max_tensors || info.metadata_count > max_keys) limit("Too many directory entries");
+    fields = metadata(reader, info);
+    decode_metadata(info, fields, count);
+    read_tensors(reader, info, count);
+    return info;
+}
+
+bool identical(std::istream& a, const Field& x, std::istream& b, const Field& y) {
+    if (x.type != y.type || x.length != y.length) return false;
+    if (!a.seekg(x.begin) || !b.seekg(y.begin)) throw Error{ErrorKind::io, "Metadata seek failed"};
+    std::array<char, 4096> left, right;
+    for (U64 remaining = x.length; remaining;) {
+        const auto n = std::min<U64>(remaining, left.size());
+        if (!a.read(left.data(), n) || !b.read(right.data(), n))
+            throw Error{ErrorKind::io, "Metadata comparison failed"};
+        if (!std::equal(left.begin(), left.begin() + n, right.begin())) return false;
+        remaining -= n;
+    }
+    return true;
+}
+
+std::ifstream open_file(const std::filesystem::path& path) {
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error))
+        throw Error{ErrorKind::io, "Expected a readable regular file"};
+    std::ifstream input(path, std::ios::binary);
+    if (!input) throw Error{ErrorKind::io, "Cannot open GGUF file"};
+    return input;
+}
+
+template<class Read>
+Result guarded(Read read) {
+    try {
+        auto info = read();
+        inventory(info);
         return info;
     } catch (const Error& error) {
         return error;
@@ -412,14 +506,80 @@ Result inspect(std::istream& input) {
     }
 }
 
+} // namespace
+
+Result inspect(std::istream& input) {
+    return guarded([&] { Fields fields; return directory(input, fields); });
+}
+
 Result inspect(const std::filesystem::path& path) {
-    std::error_code error;
-    if (!std::filesystem::is_regular_file(path, error)) {
-        return Error{ErrorKind::io, "Expected a readable regular file"};
-    }
-    std::ifstream input(path, std::ios::binary);
-    if (!input) return Error{ErrorKind::io, "Cannot open GGUF file"};
-    return inspect(input);
+    return guarded([&] {
+        auto input = open_file(path);
+        Fields fields;
+        return directory(input, fields);
+    });
+}
+
+Result inspect_shards(const std::vector<std::filesystem::path>& paths) {
+    return guarded([&] {
+        if (paths.size() < 2 || paths.size() > 32) limit("Expected 2-32 ordered shards");
+        const auto digits = [](std::size_t n) { return std::to_wstring(100000 + n).substr(1); };
+        const auto ending = L"-00001-of-" + digits(paths.size()) + L".gguf";
+        auto stem = paths.front().filename().wstring();
+        if (!stem.ends_with(ending) || stem.size() == ending.size()) invalid("Invalid first shard name");
+        stem.resize(stem.size() - ending.size());
+        auto first = open_file(paths.front());
+        Fields fields;
+        auto info = directory(first, fields);
+        if (!info.split || info.split->index || info.split->count != paths.size() ||
+            !info.split->total_tensors || !*info.split->total_tensors)
+            invalid("Missing shards or inconsistent split header");
+        const auto expected = *info.split->total_tensors;
+        if (expected > max_tensors) limit("Too many tensors across shards");
+        info.shard_data_offsets.push_back(info.data_offset);
+        std::set<std::string> names;
+        for (const auto& t : info.tensors) names.insert(t.name);
+        for (std::size_t i = 1; i < paths.size(); ++i) {
+            if (paths[i] != paths.front().parent_path() /
+                (stem + L"-" + digits(i + 1) + ending.substr(6))) invalid("Unexpected shard name or order");
+            auto stream = open_file(paths[i]);
+            Fields repeated;
+            auto part = directory(stream, repeated);
+            if (!part.split || part.split->index != i || part.split->count != paths.size() ||
+                part.split->total_tensors != expected || part.version != info.version ||
+                part.alignment != info.alignment || part.tensors.empty() ||
+                part.tensors.size() + info.tensors.size() > expected)
+                invalid("Incompatible shard header");
+            info.data_offset = add(info.data_offset, part.data_offset);
+            if (info.data_offset > max_directory) limit("Combined directory exceeds 128 MiB");
+            for (const auto& [key, value] : repeated) {
+                if (key == "split.no") continue;
+                const auto it = fields.find(key);
+                if (it == fields.end() || !identical(first, it->second, stream, value))
+                    invalid("Inconsistent metadata across shards");
+            }
+            info.shard_data_offsets.push_back(part.data_offset);
+            info.file_bytes = add(info.file_bytes, part.file_bytes);
+            info.stored_elements = add(info.stored_elements, part.stored_elements);
+            info.weight_bytes = add(info.weight_bytes, part.weight_bytes);
+            for (auto& t : part.tensors) {
+                if (!names.insert(t.name).second) invalid("Duplicate tensor across shards");
+                info.tensors.push_back(std::move(t));
+            }
+        }
+        if (info.tensors.size() != expected) invalid("Incomplete tensor set");
+        for (auto key : {"split.no", "split.count", "split.tensors.count"}) fields.erase(key);
+        info.split.reset();
+        info.notes.clear();
+        info.metadata_count = fields.size();
+        decode_metadata(info, fields, expected);
+        if (!info.quantization_version && std::any_of(info.tensors.begin(), info.tensors.end(),
+                [](const auto& t) { return t.encoding.starts_with("Q") || t.encoding.starts_with("IQ"); }))
+            info.notes.emplace_back("Missing quantization version");
+        if (info.quantization_version && *info.quantization_version != 2)
+            info.notes.emplace_back("Unverified quantization version");
+        return info;
+    });
 }
 
 } // namespace miqos::gguf

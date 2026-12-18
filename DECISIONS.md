@@ -347,3 +347,19 @@ processed 2,700 input tokens at 4K. Automatic selection kept full GPU
 placement with Q8/Q4 under 6,700 MiB RAM and 5,310 MiB GPU caps.
 See [017](docs/benchmarks/017-kv.md). The formula and backend upgrade
 constraints are in [KV cache and context planning](docs/kv-cache.md).
+
+## 6D.2A - Explicit shard sets and conservative MoE inventory
+
+Use 2-32 caller-supplied, ordered standard shard names in one directory.
+Do not follow metadata paths or silently assemble sibling files. Bound
+aggregate directory and tensor counts, retain relative tensor offsets by
+shard, require matching indices and totals and compare repeated metadata
+byte for byte against the first file. A continuation may omit model metadata.
+Names and headers cannot authenticate payload provenance. A future loader
+must verify and lock the whole set. Keep single-shard inspection partial.
+
+Separate name-based byte inventory from strict shape and coverage checks
+for planning. A router can change its selection every token. Never scale
+resident bytes by the active fraction. Release reader and synthetic shard
+tests passed 6/6. Revisit strict matching with documented exporter variants
+and actual split files.

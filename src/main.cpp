@@ -303,7 +303,7 @@ static void print_hardware(const HardwareProfile& profile) {
 }
 
 static void usage() {
-    std::cout << "miqos inspect <file.gguf>\n"
+    std::cout << "miqos inspect <file.gguf> | inspect --shards <ordered files...>\n"
                  "miqos run --prompt TEXT --ram-mib N [--gpu-mib N] [options] <file.gguf>\n"
                  "      Use --prompt-file PATH instead of --prompt for local UTF-8 text up to 1 MiB.\n"
                  "miqos run --capacity --ram-mib N [--gpu-mib N] [options] <file.gguf> (estimate only)\n"
@@ -314,7 +314,7 @@ static void usage() {
                  "      Instant is the default. Quick and Deep may repeat the prompt locally before answering.\n"
                  "      --engine-dir DIR [--backend cpu|vulkan|cuda] [--tokens N] [planning options]\n"
                  "      Raw completion, one conversation. Task completion is for the verified Stories fixture.\n"
-                 "miqos recommend [options] <file.gguf> [more files...]\n"
+                 "miqos recommend [--shards] [options] <file.gguf> [more files...]\n"
                  "      --task chat|math|code|summary --priority balanced|quality|speed\n"
                  "      --context N [--prefer-context N] [--sequences N] [--reserve-cores N]\n"
                  "      [--kv f16|auto|bf16|q8-f16|q8|q8-q4] (non-f16 opts into experimental cache, possible quality loss)\n"
@@ -331,7 +331,7 @@ static void usage() {
 
 namespace planning = miqos::planning;
 struct Command {
-    bool recommend = false, details = false;
+    bool recommend = false, details = false, shards = false;
     bool run = false;
     miqos::execution::Options execution;
     GpuProbe probe = GpuProbe::passive;
@@ -350,6 +350,7 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
         const std::wstring_view option = argv[i];
         if (command.recommend) {
             if (!option.starts_with(L"--")) { command.files.push_back(argv[i]); continue; }
+            if (!command.run && option == L"--shards") { command.shards = true; continue; }
             if (option == L"--details") { command.details = true; continue; }
             if (option == L"--advanced") { request.advanced = true; continue; }
             if (option == L"--validated-only") { request.validated_only = true; continue; }
@@ -510,9 +511,11 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
 static int show_recommendations(const Command& command, const HardwareProfile& hardware) {
     std::vector<planning::Model> models;
     std::size_t tensor_count = 0;
-    for (std::size_t index = 0; index < command.files.size(); ++index) {
+    std::vector<std::filesystem::path> shards;
+    if (command.shards) shards.assign(command.files.begin(), command.files.end());
+    for (std::size_t index = 0; index < (command.shards ? 1 : command.files.size()); ++index) {
         const auto* file = command.files[index];
-        auto result = miqos::gguf::inspect(file);
+        auto result = command.shards ? miqos::gguf::inspect_shards(shards) : miqos::gguf::inspect(file);
         if (const auto* err = std::get_if<miqos::gguf::Error>(&result)) {
             std::cerr << "Skipped input " << (index + 1) << ". " << err->message << '\n';
             continue;
@@ -570,7 +573,10 @@ int wmain(int argc, wchar_t** argv) {
     try {
         if (argc == 3 && std::wstring_view(argv[1]) == L"--worker") return miqos::execution::worker(argv[2]);
         if (argc > 1 && std::wstring_view(argv[1]) == L"inspect") {
-            if (argc == 3) return inspect_file(argv[2]);
+            if (argc == 3) return inspect_file(miqos::gguf::inspect(argv[2]));
+            if (argc >= 5 && argc <= 35 && std::wstring_view(argv[2]) == L"--shards")
+                return inspect_file(miqos::gguf::inspect_shards(
+                    std::vector<std::filesystem::path>(argv + 3, argv + argc)));
             usage();
             return EXIT_FAILURE;
         }

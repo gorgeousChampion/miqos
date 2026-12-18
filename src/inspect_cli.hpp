@@ -1,3 +1,5 @@
 #pragma once
 
-int inspect_file(const wchar_t* path);
+#include "gguf.hpp"
+
+int inspect_file(const miqos::gguf::Result& result);

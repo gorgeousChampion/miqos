@@ -1,13 +1,11 @@
 #include "inspect_cli.hpp"
-#include "gguf.hpp"
 
 #include <cstdlib>
 #include <iostream>
 #include <map>
 
-int inspect_file(const wchar_t* path) {
+int inspect_file(const miqos::gguf::Result& result) {
     using namespace miqos::gguf;
-    const auto result = inspect(path);
     if (const auto* error = std::get_if<Error>(&result)) {
         const char* label = "Malformed GGUF";
         switch (error->kind) {
@@ -20,7 +18,9 @@ int inspect_file(const wchar_t* path) {
         return EXIT_FAILURE;
     }
     const auto& info = std::get<Inspection>(result);
-    std::cout << "GGUF v" << info.version << " - single-file inspection\n";
+    std::cout << "GGUF v" << info.version << (info.shard_data_offsets.empty() ?
+        " - single-file inspection\n" : " - validated shard set\n");
+    if (!info.shard_data_offsets.empty()) std::cout << "Shards: " << info.shard_data_offsets.size() << '\n';
     if (!info.name.empty()) std::cout << "Model: " << info.name << '\n';
     if (!info.license.empty()) std::cout << "Declared license: " << info.license << '\n';
     if (info.artifact_type) std::cout << "Artifact type: " << *info.artifact_type << '\n';
@@ -40,8 +40,8 @@ int inspect_file(const wchar_t* path) {
     }
     if (info.quantization_version) std::cout << "Quantization version: " << *info.quantization_version << '\n';
     std::cout << "File bytes: " << info.file_bytes
-              << "\nTensor data offset: " << info.data_offset
-              << "\nTensors in file: " << info.tensors.size()
+              << (info.shard_data_offsets.empty() ? "\nTensor data offset: " : "\nCombined directory bytes: ") << info.data_offset
+              << (info.shard_data_offsets.empty() ? "\nTensors in file: " : "\nTensors across shards: ") << info.tensors.size()
               << "\nStored elements (parameter proxy): " << info.stored_elements
               << "\nTensor payload bytes (no padding): " << info.weight_bytes << '\n';
 
@@ -64,10 +64,26 @@ int inspect_file(const wchar_t* path) {
     show("Blocks", a.layers);
     show("Feed-forward width", info.feed_forward);
     show("Vocabulary entries", info.vocabulary);
-    if (info.experts) {
+    if (info.inventory) {
         show("Experts", info.experts);
         show("Experts per token", info.active_experts);
         show("Expert width", info.expert_feed_forward);
+        show("Shared experts", info.shared_experts);
+        show("Shared branch width", info.shared_width);
+        show("Leading dense blocks", info.leading_dense);
+        show("Expert groups", info.expert_groups);
+        show("Groups per token", info.groups_used);
+        show("KV LoRA rank", info.kv_lora_rank);
+        show("Sliding window", info.sliding_window);
+        const auto& inv = *info.inventory;
+        std::cout << "Stored bytes by name (projection completeness unchecked)\n"
+                  << "Embedding " << inv.embedding << ", output " << inv.output
+                  << ", other global " << inv.other << '\n';
+        for (const auto& [i, block] : inv.blocks)
+            std::cout << "  Block " << i << " packed " << block.packed << ", individual " << block.individual
+                      << ", shared " << block.shared << ", router " << block.router
+                      << ", attention " << block.attention << ", dense FFN/norm " << block.dense
+                      << ", other " << block.other << '\n';
     }
     show("Embedding length", a.embedding);
     show("Attention heads", a.heads);
