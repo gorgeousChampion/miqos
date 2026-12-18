@@ -14,7 +14,7 @@ inline const double start = now();
 
 struct Options {
     unsigned batch = 128, micro = 128;
-    bool flash{}, idle{}, quality{};
+    bool flash{}, idle{}, quality{}, parity{};
     unsigned depth{};
     DWORD_PTR mask{};
     char warm[2][8193]{};
@@ -34,7 +34,17 @@ inline double cpu_ms() {
     return double(ticks(kernel) + ticks(user)) / 10000.0;
 }
 
+// Bounded test-only diagnostics for short, single-batch parity prompts.
+struct Parity {
+    static constexpr unsigned max_vocab = 65536, max_prompt = 128;
+    float first[max_vocab]{}, direct[max_vocab]{};
+    int input[max_prompt]{}, route[64][max_prompt * 8]{};
+    unsigned vocab{}, count{}, layers{}, rows[64]{}, compared{}, mismatches{};
+    float max_error{};
+};
+
 struct Trace {
+    Parity parity;
     Quality quality;
     double entry{}, verify{}, modules{}, identity{}, init{}, refresh{}, guard{}, load_start{}, cleanup{}, end{};
     Timing requests[3]{};
@@ -63,6 +73,8 @@ inline void configure(Options& o, bool cuda) {
     if (!o.micro || o.micro > o.batch || o.batch > 128 || (o.flash && !cuda))
         throw std::runtime_error("Probe outside measured workspace envelope.");
     o.quality = number("MIQOS_QUALITY", 0) == 1;
+    o.parity = number("MIQOS_PARITY", 0) == 1;
+    if (o.parity && !o.quality) throw std::runtime_error("Parity requires quality replay.");
     o.depth = number("MIQOS_DEPTH", 0);
     o.mask = number("MIQOS_MASK", 0);
     o.idle = number("MIQOS_IDLE", 0) == 1;
@@ -86,6 +98,19 @@ inline void publish(Trace& t, LONG& reported) {
 }
 
 inline void report(const Trace& t, const Options& o, std::string_view output) {
+    if (o.parity) {
+        const auto& p = t.parity;
+        std::fprintf(stderr, "\nDIRECT compared=%u mismatches=%u max_error=%.9g\nINPUT", p.compared, p.mismatches, p.max_error);
+        for (unsigned i = 0; i < p.count; ++i) std::fprintf(stderr, " %d", p.input[i]);
+        for (unsigned i = 0; i < p.layers; ++i) {
+            std::fprintf(stderr, "\nROUTE");
+            for (unsigned j = 0; j < p.rows[i] * 8; ++j) std::fprintf(stderr, " %d", p.route[i][j]);
+        }
+        for (auto* row : {p.first, p.direct}) {
+            std::fprintf(stderr, "\n%s", row == p.first ? "FIRST" : "REFERENCE");
+            for (unsigned i = 0; i < p.vocab; ++i) std::fprintf(stderr, " %.9g", row[i]);
+        }
+    }
     if (o.quality) {
         const auto& q = t.quality;
         std::fprintf(stderr, "\nQUALITY prompt=%.64s labels=%u nll=%.10f positions=%u,%u,%u\nMASS",

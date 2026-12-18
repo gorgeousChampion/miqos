@@ -441,3 +441,15 @@ scope expansion to genuine correctness, security or safety defects. Keep
 post-release work in RESEARCH_BACKLOG.md and avoid dependencies or
 abstractions solely for those candidates. Revisit after release or on an
 explicit owner scope change.
+
+## 6D.2C numerical controls on b13361
+
+Use the locked model and guarded context, clearing KV between the explicit
+llama_process batch, direct llama_decode forced replay, route observation
+and prompt suffix scoring. The initial check020 GPU replay sampled router
+nodes and changed first logits by up to 0.712. The same GPU control with
+observation isolated in a third pass gave zero error. Graph callbacks can
+change scheduling or fusion. Treat sampled routes as a separate diagnostic,
+never as proof of the exact routing during timed generation. Revisit with
+non-perturbing backend tracing. Preserve the 019 raw prompt and report
+instruction compliance separately from the first answer.

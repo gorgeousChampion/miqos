@@ -42,9 +42,28 @@ struct PlacementObserver {
     ggml_backend_buffer_type_t cpu, gpu;
     moe::Audit audit;
     bool invalid{}, done{};
+#ifdef MIQOS_PROBE
+    probe::Parity* capture{};
+#endif
 
     static bool inspect(ggml_tensor* node, bool ask, void* data) noexcept {
         auto& self = *static_cast<PlacementObserver*>(data);
+#ifdef MIQOS_PROBE
+        // Query only the direct replay. Per-node synchronization affects timing.
+        if (self.capture && node->type == GGML_TYPE_I32 &&
+            (node->op == GGML_OP_TOP_K || node->op == GGML_OP_ARGSORT) &&
+            node->ne[0] >= 8 && node->ne[1] > 0 && node->ne[1] <= probe::Parity::max_prompt &&
+            node->ne[2] == 1 && node->ne[3] == 1 && node->nb[0] == sizeof(int)) {
+            if (ask) return true;
+            auto& p = *self.capture;
+            if (p.layers >= std::size(p.route)) { self.invalid = true; return false; }
+            const auto layer = p.layers++;
+            p.rows[layer] = static_cast<unsigned>(node->ne[1]);
+            for (unsigned i = 0; i < p.rows[layer]; ++i)
+                self.api.ggml_backend_tensor_get(node, p.route[layer] + 8*i, node->nb[1]*i, 8*sizeof(int));
+            return true;
+        }
+#endif
         if (!ask || self.done || self.invalid) return false;
         try {
             for (auto* t : node->src) {
@@ -121,6 +140,15 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
             "Prompt plus requested reply exceeds context or tokenizer limit.");
     s.input = static_cast<Count>(count);
 #ifdef MIQOS_PROBE
+    if (j.probe_options.parity) {
+        auto& p = c.trace.parity;
+        p.vocab = static_cast<unsigned>(api.llama_vocab_n_tokens(vocab));
+        require(observer && p.vocab <= p.max_vocab && s.input <= p.max_prompt &&
+                s.input <= j.probe_options.micro && j.tokens <= 64,
+                "Parity requires a small single-batch MoE prompt.");
+        p.count = s.input;
+        std::copy_n(input.data(), p.count, p.input);
+    }
     if (j.probe_options.quality) {
         auto& q = c.trace.quality;
         if (j.probe_options.depth) {
@@ -234,6 +262,8 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
             const LONG index = c.trace.completed;
             require(index >= 0 && index < 3 && s.output < 2048, "Invalid probe token index.");
             c.trace.tokens[index][s.output] = token;
+            if (j.probe_options.parity && !s.output)
+                std::copy_n(logits, c.trace.parity.vocab, c.trace.parity.first);
 #endif
             char piece[4096];
             const auto bytes = api.llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
@@ -273,6 +303,41 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
         auto memory = api.llama_get_memory(ctx);
         require(memory && guard.measure(), "Cannot start quality replay.");
         api.llama_memory_clear(memory, true);
+        if (j.probe_options.parity) {
+            // Independent b13361 C entry point and implicit positions/sequence.
+            // The audited weights, context settings and budget guard stay identical.
+            auto& p = c.trace.parity;
+            const auto direct = symbol<int32_t (*)(llama_context*, llama_batch)>(api.llama, "llama_decode");
+            for (unsigned i = 0; i < s.output; ++i) {
+                require(!cancelled(c), "Cancelled during direct comparison.");
+                llama_batch raw{};
+                raw.n_tokens = i ? 1 : static_cast<int>(p.count);
+                raw.token = i ? &c.trace.tokens[0][i-1] : p.input;
+                require(direct(ctx, raw) == 0, "Direct llama.cpp decode failed.");
+                api.llama_synchronize(ctx);
+                const auto* row = api.llama_get_logits_ith(ctx, -1);
+                require(row && !observer->invalid, "Invalid direct logits or routing trace.");
+                for (unsigned id = 0; id < p.vocab; ++id) {
+                    require(std::isfinite(row[id]) && std::isfinite(p.first[id]), "Nonfinite comparison logits.");
+                    if (!i) {
+                        p.direct[id] = row[id];
+                        p.max_error = std::max(p.max_error, std::abs(row[id] - p.first[id]));
+                    }
+                }
+                ++p.compared;
+                if (std::max_element(row, row + p.vocab) - row != c.trace.tokens[0][i]) ++p.mismatches;
+            }
+            api.llama_memory_clear(memory, true);
+            // A graph observer can inhibit backend fusion. Isolate this
+            // diagnostic pass from both the direct control and NLL replay.
+            require(guard.measure() && !cancelled(c), "Cannot sample expert routes.");
+            position = 0;
+            observer->capture = &p;
+            decode({input.data(), s.input});
+            observer->capture = nullptr;
+            require(!observer->invalid, "Invalid routing trace.");
+            api.llama_memory_clear(memory, true);
+        }
         position = 0;
         probe::score(c.trace.quality, {input.data(), s.input}, cp.n_batch, decode, [&]() {
             const auto* values = api.llama_get_logits_ith(ctx, -1);

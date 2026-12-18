@@ -10,9 +10,27 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks"))
 import moe
+import moe_validation as val
 
 
 class RunnerTest(unittest.TestCase):
+    def test_parity(self):
+        logits = [1., 3., 2., -1000., 0., 4.]
+        same = val.compare(logits, [z + 100 for z in logits])
+        self.assertEqual(same["common_top5"], 5)
+        self.assertAlmostEqual(same["js_nats"], 0)
+        self.assertGreater(val.compare(logits, logits[::-1])["js_nats"], 0)
+        for invalid in ([], [1.], [float("nan")] * 6):
+            with self.assertRaises(ValueError):
+                val.compare(logits, invalid)
+        x = ([1], [2, 3], [list(range(8))], logits, [], {})
+        y = ([1], [2, 4], [list(range(1, 9))], logits, [], {})
+        delta = val.comparison(x, y)
+        self.assertEqual(delta["first_difference"], 1)
+        self.assertEqual(delta["route_overlap"], 7/8)
+        with self.assertRaises(ValueError):
+            val.comparison(x, ([0], *y[1:]))
+
     def test_matrix(self):
         jobs = list(moe.jobs("moe", 16, 2))
         self.assertEqual(len(jobs), 10)
