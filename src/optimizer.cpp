@@ -301,8 +301,8 @@ void diversify(Space& space) {
             }
         }
     };
+    if (list.front().plan.moe) include([](const Key& k) { return k.luid ? family_id(k) : 3u; });
     include([](const Key& k) { return std::tie(k.backend, k.luid); });
-    if (list.front().plan.moe) include(family_id);
     include([](const Key& k) { return k.cache; });
     include([](const Key& k) {
         return std::tuple{k.backend, k.luid, k.luid ? unsigned(k.gpu_layers == k.layers) : k.threads};
@@ -398,6 +398,21 @@ bool explicit_deep(const Space& space, Mode mode) {
     return mode == Mode::deep && space.work.force_calibration;
 }
 } // namespace
+
+// Only the incumbent against which the winner was ranked may
+// substitute for it. Recheck sample agreement even after search.
+bool can_revert_moe(const Candidate& chosen, const Candidate& base, Count tokens) {
+    if (!chosen.plan.moe || !base.plan.moe || base.failed || base.settings != baseline(base.plan) ||
+        chosen.samples.size() != 3 || base.samples.size() != 3 ||
+        chosen.plan.key.cache != base.plan.key.cache || chosen.plan.key.context != base.plan.key.context) return false;
+    for (const auto& s : chosen.samples) {
+        if (!acceptable(chosen, s, tokens)) return false;
+        for (const auto& t : base.samples)
+            if (!acceptable(base, t, tokens) || !comparable(s, t, chosen.plan.key.luid == base.plan.key.luid))
+                return false;
+    }
+    return true;
+}
 
 bool needs_new_history(const Space& space, Mode mode, double remaining_ms) {
     const auto& list = space.candidates;
@@ -547,6 +562,14 @@ Decision search(Space& space, Mode mode, const Control& control) {
             if (trial.stop != Stop::complete && trial.stop != Stop::conditions) return stop(trial.stop);
             if (!trial.sample) return stop(Stop::conditions); // session-wide drift
             const auto& s = *trial.sample;
+            // A numerical mismatch cannot be retried into eligibility.
+            if (c.plan.moe && !list[0].samples.empty() &&
+                s.output_hash != list[0].samples.front().output_hash) {
+                c.failed = true;
+                ++result.invalid;
+                if (!i) return stop(Stop::conditions);
+                continue;
+            }
             const auto matches = [&](const Candidate& other) {
                 return std::all_of(other.samples.begin(), other.samples.end(), [&](const Sample& old) {
                     return comparable(s, old, c.plan.key.luid == other.plan.key.luid);

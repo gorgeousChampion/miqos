@@ -104,8 +104,11 @@ def launch(folder, job, cfg, binding):
         args, _ = moe.arguments(dict(cfg, prompt=prompt, gpu=cap), job)
         env.update(MIQOS_QUALITY="1", MIQOS_PARITY="1")
     else:
-        args = [CLI, "run", "--moe-auto", "--details", "--nvml", "--no-history",
-                "--objective", "generation", "--optimize", job["arm"].split("-")[0],
+        mode = job["arm"].split("-")[0]
+        history = (["--history", folder/"history"/mode, "--requests", cfg["requests"]]
+                   if cfg["requests"] > 1 and mode != "instant" else ["--no-history"])
+        args = [CLI, "run", "--moe-auto", "--details", "--nvml", *history,
+                "--objective", "generation", "--optimize", mode,
                 "--prompt", prompt, "--ram-mib", cfg["ram"], "--gpu-mib", cap,
                 "--context", cfg["context"], "--tokens", cfg["tokens"], cfg["model"]]
     row = dict(**job, binding=binding, available=free, start=time.time(), log=log.name, status="failed")
@@ -121,17 +124,22 @@ def launch(folder, job, cfg, binding):
                         or direct["compared"] != len(tokens)):
                     raise ValueError("Prompt or direct decode mismatch")
                 row.update(direct=direct, direct_first=compare(first, ref), routes=len(routes))
+                if direct["mismatches"] or row["direct_first"]["max_abs"] != 0:
+                    raise ValueError("Direct replay differs from the adapter")
             else:
                 raw = log.read_text(encoding="utf8", errors="replace")
                 report = raw[raw.rindex("llama.cpp b13361  "):]
                 stats = c.metrics(report)
-                if (not stats["verified"] or stats["effective_blocks"] != stats["requested_blocks"]
+                g, prefix = stats["effective_blocks"], stats["cpu_prefix"]
+                if (not 0 <= g <= 16 or not 16-g <= prefix <= 16 or stats["routed_cpu"] != 3*prefix
+                        or stats["routed_gpu"] != 3*(16-prefix) or bool(g) != bool(stats["peak_local"])
+                        or not stats["verified"] or stats["effective_blocks"] != stats["requested_blocks"]
                         or "cache=F16/F16 " not in report or stats["context"] != cfg["context"]
                         or max(stats["peak_ws"], stats["peak_commit"]) > cfg["ram"] * moe.kv.MIB
                         or stats["peak_local"] + stats["peak_shared"] > cap * moe.kv.MIB
                         or not 1 < stats["output"] <= cfg["tokens"]):
                     raise ValueError("Invalid automatic placement")
-                row.update(metrics=stats, answer=raw.split("Verifying engine and resources before loading...")[-1]
+                row.update(metrics=stats, optimizer=c.metrics(re.search(r"^Optimizer .+$", raw, re.M)[0]), answer=raw.split("Verifying engine and resources before loading...")[-1]
                            .split("llama.cpp b13361  ")[0].strip())
             row.update(status="ok", strict=row["answer"].strip() == expected,
                        correct=re.findall(r"\w+", row["answer"])[:1] == [expected])
@@ -165,7 +173,11 @@ def report(folder, rows):
                     ppl_delta=row["suffix_ppl"]-ref["suffix_ppl"],
                     **comparison(trace(folder/ref["log"]), trace(folder/row["log"])))
     failed = [r["ident"] for r in rows if r["status"] != "ok"]
-    b.save(folder / "summary.json", dict(comparisons=comparisons, failed=failed,
+    outcomes = {r["ident"]: dict(first_answer=r["correct"], exact=r["strict"],
+                gpu=r["metrics"]["effective_blocks"], cpu_prefix=r["metrics"]["cpu_prefix"],
+                threads=r["metrics"]["threads"], gpu_cache=r["metrics"]["gpu_cache"])
+                for r in rows if r["status"] == "ok"}
+    b.save(folder / "summary.json", dict(comparisons=comparisons, failed=failed, outcomes=outcomes,
            generation_tok_s={k: moe.summary(x) for k, x in groups.items()}))
     print(folder, sum(map(len, groups.values())), "completed,", len(failed), "failed")
 
@@ -182,7 +194,7 @@ def run(a):
             raise ValueError("020 requires OLMoE Q4_K_M and caps bracketing 3500 MiB")
         cfg.update(caps=[a.gpu, 3500, a.restricted], tasks=[list(task) for task in TASKS], runner=b.sha(Path(__file__)))
         if a.suite == "moe-auto":
-            cfg.update(cli=b.sha(CLI))
+            cfg.update(cli=b.sha(CLI), requests=a.requests)
         c.bind(manifest, cfg)
     cfg = json.loads(manifest.read_bytes())
     binding = b.sha(manifest)
@@ -222,12 +234,15 @@ if __name__ == "__main__":
     parser.add_argument("--model", type=Path)
     for option in ("ram", "gpu", "restricted", "max-new"):
         parser.add_argument("--" + option, type=int, default=0)
+    parser.add_argument("--requests", type=int, default=1)
     parser.add_argument("--rounds", type=int, choices=range(1, 31), default=1)
     parser.add_argument("--run", required=True)
     parser.add_argument("--summary", action="store_true")
     options = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}", options.run) or not 0 <= options.max_new <= 450:
         parser.error("Invalid label or limit")
+    if not 1 <= options.requests <= 1000000 or options.requests > 1 and options.suite != "moe-auto":
+        parser.error("Invalid request count")
     (b.ROOT / "build/m6a").mkdir(parents=True, exist_ok=True)
     try:
         v.locked(lambda: sys.exit(run(options)))

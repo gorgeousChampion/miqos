@@ -217,6 +217,16 @@ void search_policy() {
     for (auto& c : space.candidates) for (auto& s : c.samples) s.historical = true;
     auto cached = search(space, Mode::instant, {});
     CHECK(cached.selected == 1 && cached.historical && !cached.current);
+    auto winner = space.candidates[1], base = space.candidates[0];
+    winner.plan.moe = base.plan.moe = true;
+    CHECK(can_revert_moe(winner, base, space.tokens));
+    base.failed = true;
+    CHECK(!can_revert_moe(winner, base, space.tokens));
+    base.failed = false;
+    base.samples[1].output_hash[0] = 'b';
+    CHECK(!can_revert_moe(winner, base, space.tokens));
+    base.samples.clear();
+    CHECK(!can_revert_moe(winner, base, space.tokens));
     space.candidates[1].samples[1].output_hash[0] = 'b';
     CHECK(search(space, Mode::instant, {}).selected != 1);
     space = f.space();
@@ -236,6 +246,10 @@ void search_policy() {
         return Trial{s};
     };
     CHECK(search(space, Mode::deep, env).stop == Stop::conditions);
+    space = f.space();
+    for (auto& c : space.candidates) c.plan.moe = true;
+    auto mismatch = search(space, Mode::deep, env);
+    CHECK(mismatch.selected == 0 && mismatch.invalid && !mismatch.retries && space.candidates[1].failed);
     space = f.space();
     for (auto& c : space.candidates) c.samples.assign(3, sample(100));
     space.candidates[1].samples = {sample(30),sample(40),sample(200)};

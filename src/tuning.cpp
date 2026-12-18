@@ -146,7 +146,7 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
     const auto abort = [&] { return cancelled() || (mode != opt::Mode::instant && remaining() <= 0); };
     if (r.experimental_moe)
         std::cout << "Experimental static MoE. Answers can change with placement. Quality is unverified. "
-                     "Only CPU and CUDA with full precision F16 cache are eligible.\n";
+                     "Only CPU and CUDA with uncompressed F16 cache are eligible.\n";
     if (o.capacity) {
         std::cout << "Model-declared context " << model.info.attention.context.value_or(0)
                   << ". Adapter policy ceiling 1048576, one sequence. Backend allocation unverified.\n"
@@ -269,7 +269,8 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         // No quality-validated cross-placement fallback exists yet.
         // A measured winner may revert to its comparable baseline.
         if (original.moe && &candidate != &list[decision.selected] &&
-            (!decision.observed || &candidate != &list.front())) return false;
+            (!decision.observed || &candidate != &list.front() ||
+             !opt::can_revert_moe(list[decision.selected], candidate, space.tokens))) return false;
         return !candidate.failed && p.key.cache == original.key.cache && p.key.context == original.key.context &&
                fits(current, r, p);
     };
@@ -288,7 +289,8 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
     if (!matches(list[selected]) || (decision.observed && (operating_identity(hw) != operating_identity(current)
         || !still_valid(list[0]) || !still_valid(list[selected])))) {
         const auto it = std::find_if(list.begin(), list.end(), [&](const auto& c) {
-            return c.settings == opt::baseline(c.plan) && matches(c);
+            return (!original.moe || &c == &list.front()) &&
+                   c.settings == opt::baseline(c.plan) && matches(c);
         });
         if (it == list.end()) {
             std::cerr << "No safe fallback remains under current conditions.\n";

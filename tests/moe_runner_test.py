@@ -31,6 +31,40 @@ class RunnerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             val.comparison(x, ([0], *y[1:]))
 
+    def test_020_resume(self):
+        cfg = dict(layers=16, suite="moe-auto", caps=[5632,3500,2048], requests=1)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(val, "ROOT", Path(tmp)), \
+                patch.object(val.v, "screen", return_value=2048):
+            folder = Path(tmp)/"runs/resume/moe-auto"
+            folder.mkdir(parents=True)
+            manifest = folder/"protocol.json"
+            val.c.bind(manifest, cfg)
+            first, second, *_ = val.jobs(cfg, 1)
+            self.assertEqual((first["cap"], second["cap"]), (5632, 3500))
+            log = folder/(first["ident"] + "-123.log")
+            log.write_text("completed")
+            row = dict(**first, binding=val.b.sha(manifest), status="ok", end_ac="AC",
+                       log=log.name, log_sha=val.b.sha(log), strict=False, correct=False,
+                       metrics=dict(generation_tok_s=1, effective_blocks=16, cpu_prefix=0,
+                                    threads=8, gpu_cache=1))
+            val.v.seal(folder/(first["ident"] + ".json"), row)
+            options = argparse.Namespace(run="resume", suite="moe-auto", summary=True)
+            with patch.object(val, "launch", side_effect=AssertionError("duplicate launch")):
+                self.assertEqual(val.run(options), 0)
+                log.write_text("changed")
+                with self.assertRaises(ValueError):
+                    val.run(options)
+            cfg.update(ram=7168, context=512, tokens=24, model="test")
+            @contextlib.contextmanager
+            def cancel(args, directory, path, env):
+                path.write_text("partial")
+                raise KeyboardInterrupt
+                yield
+            with patch.object(val.b, "server", cancel), self.assertRaises(KeyboardInterrupt):
+                val.launch(folder, second, cfg, "binding")
+            self.assertFalse((folder/(second["ident"] + ".json")).exists())
+            self.assertEqual(len(list(folder.glob("*.interrupted.json"))), 1)
+
     def test_matrix(self):
         jobs = list(moe.jobs("moe", 16, 2))
         self.assertEqual(len(jobs), 10)

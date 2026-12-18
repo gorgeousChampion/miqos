@@ -100,6 +100,7 @@ struct Control {
 };
 bool needs_new_history(const Space&, Mode, double remaining_ms);
 Decision search(Space&, Mode, const Control&);
+bool can_revert_moe(const Candidate& chosen, const Candidate& baseline, Count tokens);
 bool acceptable(const Candidate&, const Sample&, Count tokens);
 double cost(const Candidate&, const Sample&, Goal);
 double regret(Goal, double selected, double reference);

@@ -100,6 +100,10 @@ inline void publish(Trace& t, LONG& reported) {
 inline void report(const Trace& t, const Options& o, std::string_view output) {
     if (o.parity) {
         const auto& p = t.parity;
+        if (p.count > p.max_prompt || p.vocab > p.max_vocab || p.layers > std::size(p.route))
+            throw std::runtime_error("Invalid parity dimensions.");
+        for (unsigned i = 0; i < p.layers; ++i)
+            if (p.rows[i] > p.max_prompt) throw std::runtime_error("Invalid routing dimensions.");
         std::fprintf(stderr, "\nDIRECT compared=%u mismatches=%u max_error=%.9g\nINPUT", p.compared, p.mismatches, p.max_error);
         for (unsigned i = 0; i < p.count; ++i) std::fprintf(stderr, " %d", p.input[i]);
         for (unsigned i = 0; i < p.layers; ++i) {

@@ -9,6 +9,7 @@ param(
     [ValidateRange(0,1048576)][int]$RamMiB = 0,
     [ValidateRange(0,1048576)][int]$GpuMiB = 0,
     [ValidateRange(0,1048576)][int]$RestrictedMiB = 0,
+    [ValidateRange(1,1000000)][int]$Requests = 1,
     [switch]$Summary
 )
 $ErrorActionPreference = 'Stop'
@@ -20,12 +21,16 @@ if ($cacheSuites.Count) {
 }
 $options = @('-B', '-u', $runner, '--run', $Run, '--rounds', $Rounds, '--max-new', $MaxNew)
 $moe = @($Suite | Where-Object { $_ -like 'moe*' })
+if ($Requests -gt 1 -and ($Suite.Count -ne 1 -or $Suite[0] -ne 'moe-auto')) {
+    throw 'Expected request count applies only to moe-auto.'
+}
 if ($moe.Count) {
     if ($Suite.Count -ne 1) { throw 'Use one MoE suite per run.' }
     $options[2] = Join-Path $PSScriptRoot '..\benchmarks\moe.py'
     if ($Suite[0] -in 'moe-parity','moe-auto') {
         $options[2] = Join-Path $PSScriptRoot '..\benchmarks\moe_validation.py'
     }
+    if ($Suite[0] -eq 'moe-auto') { $options += @('--requests', $Requests) }
     if (!$Summary) {
         if (!$Model -or !$RamMiB) { throw 'Provide -Model and explicit -RamMiB.' }
         $options += @('--model', (Resolve-Path -LiteralPath $Model).Path,
