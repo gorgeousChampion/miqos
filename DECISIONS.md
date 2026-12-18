@@ -482,3 +482,23 @@ fit forecasts on held-out rows or pool older prompts. Separate content
 failures from numerical disagreements and abstain from regret scoring
 where quality or length makes a comparison invalid. Revisit promotion
 only with repeated independent evidence. See docs/benchmarks/021-plan.md.
+
+## 6D.2D outcome and V1 eligibility
+
+Keep automatic static MoE opt-in with Instant initially selected. The
+[021 smoke](docs/benchmarks/021-moe-validation.md) had 208/208 matching
+same-placement direct choices. All 17 responses passed the narrow content
+gate but failed exact compliance. Full GPU even contradicted the first
+answer in both factual runs. Fast, numerically consistent execution does
+not guarantee an acceptable answer. Two prompts cannot overturn the
+retrieval failures in 020.
+
+Keep the baseline optimizer and calibration economics unchanged. The
+underprediction combined an optimistic CPU interval with a pessimistic
+full GPU interval. Power snapshots also varied. The restricted placements
+beat conventional partial offload on decode in this sample, yet CPU alone
+had the lowest first-token latency. Instant semantic decode regret was at
+most 2.22% among tested fact arms. Quick and Deep correctly applied the cost
+gate at ten expected requests. Neither generated calibration evidence, so
+the lookup was a miss. Reconsider defaults only after matched, repeated
+quality and latency evidence on more than these two retrieval tasks.

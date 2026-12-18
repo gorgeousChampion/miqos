@@ -22,7 +22,9 @@ need approved long-context models and runtime evidence. 6D.2A adds
 [controlled static MoE execution](docs/execution.md#controlled-static-moe)
 for compatible single-file models on CPU and CUDA. 6D.2C adds
 [opt-in placement search and numerical controls](docs/benchmarks/020-moe-auto.md).
-Production default MoE selection remains blocked on quality.
+6D.2D independently [checked the frozen optimizer](docs/benchmarks/021-moe-validation.md)
+on two new retrieval prompts. Production default MoE selection remains
+blocked on quality.
 
 ## Repository audit, 16 December 2026
 
@@ -96,7 +98,7 @@ for the selection rules, safety boundaries and resource targets.
 | 6D.2A MoE architecture inspection and heterogeneous memory planning | Implemented for explicit shard groups and uniform packed Llama, Qwen2 MoE and Qwen3 MoE layouts | [018](docs/benchmarks/018-moe.md) covers 27 synthetic capacity scenarios, host overrides, memory and commit constraints, and later model candidates. Real expert allocation, performance and quality remain unverified |
 | 6D.2B Controlled heterogeneous MoE execution | Implemented opt-in static CPU and CUDA placement with tensor verification | [019](docs/benchmarks/019-moe-execution.md) records 7 OLMoE smoke trials including 2048 and 3500 MiB GPU caps. Quality differences block default selection |
 | 6D.2C | Implemented experimental automatic static MoE optimization and numerical validation | [020](docs/benchmarks/020-moe-auto.md) covers 11 direct controls and three Instant budgets. Explicit consent required. No quality-validated default |
-| 6D.2D | Independent heterogeneous inference validation | Planned |
+| 6D.2D | Independent heterogeneous inference validation | [Frozen 021 protocol](docs/benchmarks/021-plan.md) and [17-job smoke](docs/benchmarks/021-moe-validation.md). Direct replay agreed, exact compliance failed, and ten requests did not justify calibration. Remaining matrix is standalone |
 | 6D.3 | Existing memory mapping, locking and transfer optimization | Planned |
 | 6D.4 | Backend selection and integration | Planned |
 | 6E | Persistent profiles and overhead reduction | Planned |
