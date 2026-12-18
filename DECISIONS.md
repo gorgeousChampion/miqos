@@ -453,3 +453,22 @@ change scheduling or fusion. Treat sampled routes as a separate diagnostic,
 never as proof of the exact routing during timed generation. Revisit with
 non-perturbing backend tracing. Preserve the 019 raw prompt and report
 instruction compliance separately from the first answer.
+
+## 6D.2C static search and eligibility
+
+Supersedes the 6D.2B prohibition on *opt-in* automatic static placement.
+All seven original outputs and suffix scores reproduced. Across 11 controls
+the direct b13361 replay matched every first logit and greedy choice, yet
+the automatic lower-cap placements missed retrieval. A speed win or a
+successful tensor audit cannot establish answer quality. Require explicit
+--moe-auto consent, single-file audited CPU/CUDA and F16 only. Deny strict
+quality requests. For timing promotions require first-logit byte identity
+as well as generated IDs, conservative even for tiny rounding differences.
+Version MoE history keys with the CPU expert prefix. Dense keys stay intact.
+No blind cross-placement retry. Revisit after independent quality validation.
+
+Retain distinct expert families in the existing bounded optimizer and use
+uniform expected fanout for prefill. Dense, shared and router weights count
+on their block device. No residency discount for sparse activation.
+Benchmark 020 shows large speed ratio errors on this hardware. Avoid fitting
+new hardware constants to one model or assuming measured transfer rates.

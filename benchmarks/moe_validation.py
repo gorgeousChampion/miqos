@@ -180,7 +180,7 @@ def run(a):
         cfg = moe.protocol(a)
         if cfg["sha"] != MODEL or not 0 < a.restricted < 3500 < a.gpu:
             raise ValueError("020 requires OLMoE Q4_K_M and caps bracketing 3500 MiB")
-        cfg.update(caps=[a.gpu, 3500, a.restricted], tasks=TASKS, runner=b.sha(Path(__file__)))
+        cfg.update(caps=[a.gpu, 3500, a.restricted], tasks=[list(task) for task in TASKS], runner=b.sha(Path(__file__)))
         if a.suite == "moe-auto":
             cfg.update(cli=b.sha(CLI))
         c.bind(manifest, cfg)

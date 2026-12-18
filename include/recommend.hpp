@@ -33,6 +33,7 @@ struct Request {
     std::optional<Bytes> commit_limit; // execution also covers WDDM backing
     bool auto_cache{}; // explicit consent for experimental compression
     std::optional<Cache> fixed_cache;
+    bool experimental_moe{}; // opt in to static placement search only
     [[nodiscard]] bool permits(Cache id) const {
         if (fixed_cache && id != *fixed_cache) return false;
         if (id == Cache::f16) return true;
@@ -151,6 +152,7 @@ struct MoeCost {
     Bytes host_routed{}, device_routed{}, host_active{}, device_active{};
     Bytes host_elements{}, device_elements{}, transfer_bytes{};
     Count crossings{};
+    Bytes attention_ops_per_position{};
     Bytes mapped_virtual{}, file_backed_host{}, pageable_weights{}, staging{};
     Bytes copy_commit{}, mapped_commit{}; // conservative incl. possible WDDM backing
 };

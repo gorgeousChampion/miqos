@@ -269,7 +269,12 @@ struct Search {
                 const auto offload = stage;
                 const auto host_blocks = l.layers - offload;
                 const auto variants = l.moe && engine.host_experts ? offload : 0u;
-                for (Count extra = 0; extra <= variants; ++extra) {
+                // Search conventional splits at every depth. Sample extra CPU
+                // expert prefixes at up to eight interior points, keeping both
+                // endpoints and every boundary for full attention offload.
+                const auto stride = request.experimental_moe && stage != last ? 1 + variants / 9 : 1u;
+                for (Count i = 0; i <= (variants + stride - 1) / stride; ++i) {
+                    const auto extra = std::min(i * stride, variants);
                     for (Count ctx : contexts) {
                         if (advanced && engine.target == Target::cuda && ctx > 4096) continue;
                         for (int cache = 0; cache <= (gpu ? 1 : 0); ++cache) {

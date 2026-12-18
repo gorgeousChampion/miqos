@@ -22,6 +22,7 @@ std::string key(const History& history, const opt::Candidate& c) {
         << std::quoted(k.technique) << ' ' << std::quoted(k.cache) << ' ' << k.context << ' ' << k.threads
         << ' ' << k.luid.value_or(0) << ' ' << k.gpu_layers << ' ' << k.cache_on_device << ' '
         << k.output_on_device << ' ' << t.batch << ' ' << t.micro << ' ' << t.flash << ' ' << t.affinity;
+    if (c.plan.moe) out << " moe-v1 " << k.cpu_expert_layers;
     return sha256(out.str());
 }
 

@@ -465,7 +465,7 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
         std::error_code ec;
         return fs::is_regular_file(entry, ec);
     };
-    const bool allow_vk = (!o.fixed_backend || o.target == Target::vulkan) && installed(common / "ggml-vulkan.dll");
+    const bool allow_vk = !r.experimental_moe && (!o.fixed_backend || o.target == Target::vulkan) && installed(common / "ggml-vulkan.dll");
     const bool allow_cuda = (!o.fixed_backend || o.target == Target::cuda) && installed(cuda / "ggml-cuda.dll");
     const auto cpu = installed(common / "llama.dll") ? common : cuda;
     if (!installed(cpu / "llama.dll") && o.engine.empty())
@@ -480,8 +480,14 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
     if (auto* error = std::get_if<gguf::Error>(&result)) throw std::runtime_error(error->message);
     Model model{"Local model", std::get<gguf::Inspection>(std::move(result)), {}, 0};
     check(!model.info.split || model.info.split->count == 1, "Split models remain planning only.");
-    check(o.static_moe == model.info.inventory.has_value(),
-          "Use --moe-static only with a single MoE file. Automatic MoE tuning is disabled.");
+    check((o.static_moe || r.experimental_moe) == model.info.inventory.has_value(),
+          "MoE quality is unverified. Use --moe-auto to accept possible answer changes or --moe-static for manual placement. Both require MoE.");
+    if (r.experimental_moe) {
+        check(o.automatic && !o.static_moe && !o.capacity && !o.fixed_backend &&
+              std::any_of(model.info.tensors.begin(), model.info.tensors.end(),
+                          [](const auto& t) { return t.name == "output.weight"; }),
+              "Automatic static MoE requires an untied output and automatic backend selection.");
+    }
     if (o.static_moe) {
         check(!o.automatic && !o.capacity && o.fixed_backend &&
               (o.target == Target::cpu || (o.target == Target::cuda && r.require_gpu)) &&
@@ -500,7 +506,8 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
     });
     // No unverified cache or dynamic expert caching for MoE.
     for (auto& engine : registry.backends) {
-        if (o.static_moe) {
+        if (o.static_moe || r.experimental_moe) {
+            engine.tune_batch = r.experimental_moe;
             std::erase_if(engine.techniques, [](const auto& t) { return t.pair != Cache::f16; });
             continue;
         }
@@ -569,7 +576,7 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
         j.offload = k.gpu_layers + static_cast<Count>(k.output_on_device);
         j.target = p.target;
         if (p.moe) {
-            check(o.static_moe && p.target == o.target, "Unexpected MoE target.");
+            check(r.experimental_moe || (o.static_moe && p.target == o.target), "Unexpected MoE target.");
             j.moe_plan = {static_cast<Count>(model.info.tensors.size()), k.cpu_expert_layers,
                           p.costs.host_weights, p.costs.device_weights};
             for (const auto& t : model.info.tensors) j.weights.push_back(moe::weight(t));

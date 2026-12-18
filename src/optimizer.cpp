@@ -32,6 +32,12 @@ double predicted_cost(const Plan& p, const Forecast& f, Goal goal) {
     return combine(goal, p, f.interval, f.first, f.total, f.prompt / f.inputs);
 }
 
+// Conventional, partially split and all routed experts on host.
+unsigned family_id(const Key& k) {
+    if (k.cpu_expert_layers <= k.layers - k.gpu_layers) return 0;
+    return k.cpu_expert_layers == k.layers ? 2u : 1u;
+}
+
 bool order(const Candidate& a, const Candidate& b) {
     if (a.prediction != b.prediction) return a.prediction < b.prediction;
     if (a.plan.key != b.plan.key) return a.plan.key < b.plan.key;
@@ -105,17 +111,28 @@ Forecast predict(const HardwareProfile& h, const Plan& p, Work w) {
         const double cpu_ops = 32e6 * compute * clock;
         const double gpu_ops = (cuda ? 6000e6 : 3000e6) * limit;
         const auto work_ms = [&](double host_bytes, double device_bytes, double n) {
-            return std::max(host_bytes / host, 2 * n * double(r.host_elements) / cpu_ops)
-                 + std::max(device_bytes / device, 2 * n * double(r.device_elements) / gpu_ops);
+            // GEMVs include router and shared weights. Add a softmax
+            // allowance and the QK/AV work over visible positions.
+            const auto visible = n == 1 ? used * k.context : (n + 1) / 2;
+            const auto attention = layers * double(r.attention_ops_per_position) * visible;
+            const auto router = layers * 5. * double(r.experts);
+            const auto device_attention = k.cache_on_device ? fraction : 0.;
+            const auto host_ops = 2 * double(r.host_elements) + router * fraction_on_host
+                                + attention * (1 - device_attention);
+            const auto device_ops = 2 * double(r.device_elements) + router * fraction
+                                  + attention * device_attention;
+            return std::max(host_bytes / host, n * host_ops / cpu_ops)
+                 + std::max(device_bytes / device, n * device_ops / gpu_ops);
         };
         const double transfer = p.integrated ? 0 : double(r.transfer_bytes) / 8e6;
         const double sync = .02 * r.crossings;
         f.interval = work_ms(double(r.host_active), double(r.device_active), 1)
                    + kv + overhead + transfer + sync;
-        // High fanout scenario. At most min(E, k*n) distinct experts
-        // per microbatch. Actual token routes may overlap substantially.
+        // Uniform independent token routes. Correlated prompts can
+        // reuse more slices, skew and paging are not measured here.
         const auto prefill = [&](Count n) {
-            const auto extra_slices = std::min(r.experts, n * r.selected) - r.selected;
+            const double experts = double(r.experts), selected = double(r.selected);
+            const auto extra_slices = std::max(0., experts * (1 - std::pow(1 - selected / experts, n)) - selected);
             const auto read = [&](Bytes active, Bytes routed) {
                 return double(active) + double(routed / r.experts) * double(extra_slices);
             };
@@ -156,6 +173,14 @@ Space generate(const HardwareProfile& h, const Model& model, const Request& r, c
         space.rejected.push_back({"Request", "Check required context, response, conversation and core reservations."});
         return space;
     }
+    if (model.info.inventory || model.info.experts.value_or(0) || r.experimental_moe) {
+        if (!r.experimental_moe || !model.info.inventory || !model.info.experts.value_or(0) ||
+            r.priority == Priority::quality || r.validated_only || !r.permits(Cache::f16) ||
+            r.auto_cache || r.advanced || r.exact_gpu_blocks || r.exact_cpu_expert_blocks) {
+            space.rejected.push_back({"MoE", "No quality-validated automatic placement. Experimental search requires consent and F16."});
+            return space;
+        }
+    }
     const auto cores = h.cpu.physical_cores;
     const auto fast = h.cpu.core_classes.size() > 1 ? h.cpu.core_classes.rbegin()->second : cores;
     // Reserve-only reductions, never increase the user's CPU allowance.
@@ -164,7 +189,7 @@ Space generate(const HardwareProfile& h, const Model& model, const Request& r, c
     for (Count n : {fast, std::min(fast, bandwidth), std::max(1u, fast / 2), 1u})
         if (n < cores && cores - n > reservations.back()) reservations.push_back(cores - n);
 
-    using Group = std::tuple<std::string, std::optional<Bytes>, Count, std::string, bool, unsigned, Count>;
+    using Group = std::tuple<std::string, std::optional<Bytes>, Count, std::string, bool, unsigned, Count, unsigned>;
     std::map<Group, Candidate> frontier;
     auto scan = [&](Count context, bool probe_only) {
         bool any = false;
@@ -175,13 +200,15 @@ Space generate(const HardwareProfile& h, const Model& model, const Request& r, c
             query.preferred_context = 0;
             auto report = recommend(h, {&model, 1}, query, registry, proof, [&](const Plan& p) {
                 const auto& k = p.key;
+                if (r.experimental_moe && (!p.moe || !p.routing || p.advanced || k.build != "b13361" ||
+                    (p.target != Target::cpu && p.target != Target::cuda))) { ++space.excluded; return; }
                 if (r.priority == Priority::quality && p.advanced) { ++space.excluded; return; }
                 any = true;
                 if (probe_only) return;
                 // Retain a representative per family, including a lower split
                 // for refinement. Never materialize the placement product.
                 Group group{k.backend, k.luid, k.threads, k.cache, k.cache_on_device,
-                            k.gpu_layers == k.layers ? 2u : k.gpu_layers * 4ULL < k.layers * 3ULL ? 0u : 1u, k.context};
+                            k.gpu_layers == k.layers ? 2u : k.gpu_layers * 4ULL < k.layers * 3ULL ? 0u : 1u, k.context, p.moe ? family_id(k) : 0u};
                 const auto forecast = predict(h, p, work);
                 Candidate c{p, baseline(p), predicted_cost(p, forecast, goal), {}, false, forecast};
                 // Prefer the less aggressive pair for small estimated differences.
@@ -227,7 +254,7 @@ Space generate(const HardwareProfile& h, const Model& model, const Request& r, c
         };
         if (seed.plan.target == Target::external) continue;
         for (const auto& b : registry.backends) if (b.id == k.backend) {
-            if (b.tune_flash && k.luid && k.cache_on_device && k.gpu_layers == k.layers && !seed.plan.advanced)
+            if (!seed.plan.moe && b.tune_flash && k.luid && k.cache_on_device && k.gpu_layers == k.layers && !seed.plan.advanced)
                 add({128, 128, true});
             if (b.tune_batch && work.prompt_bytes > 64 && ctx >= 128) {
                 add({128, 64, seed.settings.flash});
@@ -275,6 +302,7 @@ void diversify(Space& space) {
         }
     };
     include([](const Key& k) { return std::tie(k.backend, k.luid); });
+    if (list.front().plan.moe) include(family_id);
     include([](const Key& k) { return k.cache; });
     include([](const Key& k) {
         return std::tuple{k.backend, k.luid, k.luid ? unsigned(k.gpu_layers == k.layers) : k.threads};

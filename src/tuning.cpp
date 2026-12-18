@@ -24,6 +24,7 @@ void describe(const opt::Candidate& c) {
               << k.gpu_layers << " GPU blocks, " << k.cache << (k.cache_on_device ? " device KV" : " host KV")
               << ", batch " << c.settings.batch << "/" << c.settings.micro
               << ", flash " << (c.settings.flash ? "on" : "off") << ", affinity " << c.settings.affinity;
+    if (c.plan.moe) std::cout << ", CPU expert prefix " << k.cpu_expert_layers;
     if (k.luid) std::cout << ", LUID " << *k.luid;
 }
 
@@ -143,7 +144,9 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
     const auto remaining = [&] { return std::chrono::duration<double,std::milli>(deadline - Clock::now()).count(); };
     const auto elapsed = [&] { return std::chrono::duration<double,std::milli>(Clock::now() - start).count(); };
     const auto abort = [&] { return cancelled() || (mode != opt::Mode::instant && remaining() <= 0); };
-    if (model.info.experts.value_or(0)) throw std::runtime_error("No verified expert placement adapter for this model.");
+    if (r.experimental_moe)
+        std::cout << "Experimental static MoE. Answers can change with placement. Quality is unverified. "
+                     "Only CPU and CUDA with full precision F16 cache are eligible.\n";
     if (o.capacity) {
         std::cout << "Model-declared context " << model.info.attention.context.value_or(0)
                   << ". Adapter policy ceiling 1048576, one sequence. Backend allocation unverified.\n"
@@ -263,6 +266,10 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
     const auto& original = list[selected].plan;
     const auto matches = [&](const opt::Candidate& candidate) {
         const auto& p = candidate.plan;
+        // No quality-validated cross-placement fallback exists yet.
+        // A measured winner may revert to its comparable baseline.
+        if (original.moe && &candidate != &list[decision.selected] &&
+            (!decision.observed || &candidate != &list.front())) return false;
         return !candidate.failed && p.key.cache == original.key.cache && p.key.context == original.key.context &&
                fits(current, r, p);
     };
@@ -295,6 +302,15 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         auto j = prepare(profile, c.plan, policy);
         j.settings = c.settings;
         std::cout << explain(c.plan, policy, o.details, true);
+        if (c.plan.moe) {
+            const auto& k = c.plan.key;
+            std::cout << "Using " << k.gpu_layers << " GPU blocks and " << k.cpu_expert_layers
+                      << " blocks with CPU experts. "
+                      << (k.cpu_expert_layers > k.layers - k.gpu_layers
+                          ? "Keeping routed experts in RAM saves GPU memory but adds transfers."
+                          : "Keeping experts with their blocks avoids extra CPU round trips.")
+                      << " Faster trials with different first logits or responses cannot replace the estimate.\n";
+        }
         if (o.details) {
             std::cout << "Execution fallbacks=" << fallbacks << " ";
             describe(c);
@@ -306,7 +322,7 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
     const auto& chosen = list[selected];
     Bytes reduced{};
     const int code = launch(current, r, chosen, &reduced);
-    if (!code || !reduced || fallbacks || cancelled()) return code;
+    if (!code || !reduced || fallbacks || chosen.plan.moe || cancelled()) return code;
     auto retry = r;
     retry.require_gpu = true;
     retry.fixed_cache = profile(chosen.plan.key.cache, chosen.plan.key.technique)->id;

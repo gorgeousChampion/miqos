@@ -103,7 +103,7 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
     std::vector<llama_model_tensor_buft_override> overrides;
     if (j.moe_plan.count) {
         require(j.moe_plan.count <= std::size(c.weights) && j.cache == Cache::f16 &&
-                j.target != Target::vulkan && !j.trial && !j.settings.flash,
+                j.target != Target::vulkan && !j.settings.flash,
                 "Unsupported worker MoE configuration.");
         const auto cpu_type = api.ggml_backend_cpu_buffer_type();
         const auto gpu_type = device ? api.ggml_backend_dev_buffer_type(device) : nullptr;
@@ -248,6 +248,7 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
         Clock::time_point first{};
         std::vector<Clock::time_point> times;
         std::vector<llama_token> generated;
+        std::string first_distribution;
         times.reserve(j.tokens);
         while (s.output < j.tokens) {
             require(!cancelled(c), "Cancelled or runtime budget exceeded.");
@@ -257,6 +258,14 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
             require(std::isfinite(*best), "Invalid model output.");
             const auto token = static_cast<llama_token>(best - logits);
             if (api.llama_vocab_is_eog(vocab, token)) break;
+            if (j.trial && observer && !s.output) {
+                // Strict equivalence for timing promotion. Keep raw logits
+                // out of the evidence store and leave dense hashes unchanged.
+                const auto n = api.llama_vocab_n_tokens(vocab);
+                require(std::all_of(logits, logits + n, [](float x) { return std::isfinite(x); }),
+                        "Nonfinite MoE calibration logits.");
+                first_distribution = sha256({reinterpret_cast<const char*>(logits), n * sizeof(float)});
+            }
             if (j.trial) generated.push_back(token);
 #ifdef MIQOS_PROBE
             const LONG index = c.trace.completed;
@@ -288,7 +297,8 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
         if (j.trial) {
             const auto hash = sha256({reinterpret_cast<const char*>(generated.data()),
                                       generated.size() * sizeof(llama_token)});
-            std::copy(hash.begin(), hash.end(), s.token_hash);
+            const auto signature = observer ? sha256(first_distribution + hash) : hash;
+            std::copy(signature.begin(), signature.end(), s.token_hash);
         }
     };
     complete(start);

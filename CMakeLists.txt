@@ -59,6 +59,11 @@ if(BUILD_TESTING)
                 add_test(NAME moe.worker.${family} COMMAND miqos run --moe-static --backend cpu
                     --engine-dir "${MIQOS_LLAMA_DIR}" --ram-mib 1536 --context 128 --tokens 8
                     --prompt "Once upon a time" "${fixture}")
+                add_test(NAME moe.auto.${family} COMMAND miqos run --moe-auto --no-history
+                    --engine-dir "${MIQOS_LLAMA_DIR}" --ram-mib 1536 --context 128 --tokens 8
+                    --prompt "Once upon a time" "${fixture}")
+                set_tests_properties(moe.auto.${family} PROPERTIES FIXTURES_REQUIRED tiny_${family}
+                    PASS_REGULAR_EXPRESSION "routed_cpu=6 routed_gpu=0" TIMEOUT 45)
                 set_tests_properties(moe.worker.${family} PROPERTIES FIXTURES_REQUIRED tiny_${family}
                     PASS_REGULAR_EXPRESSION "routed_cpu=6 routed_gpu=0" TIMEOUT 45)
             endforeach()

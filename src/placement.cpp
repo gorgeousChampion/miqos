@@ -302,6 +302,7 @@ MoeCost routing_cost(const gguf::Inspection& m, const Layout& l, const Plan& p) 
     MoeCost cost;
     cost.experts = *m.experts;
     cost.selected = l.active;
+    cost.attention_ops_per_position = mul(mul(2, l.heads), add(l.key_width, l.value_width));
     cost.host_routed = l.expert_prefix[boundary];
     cost.device_routed = l.expert_prefix.back() - cost.host_routed;
     const auto active = [&](Bytes n) { return mul(n / cost.experts, cost.selected); };

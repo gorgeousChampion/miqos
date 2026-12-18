@@ -312,6 +312,7 @@ static void usage() {
                  "      --requests N  Expected identical cold requests including this one (1 to 1000000)\n"
                  "      --force-calibration  Deep only, waive payback check within the time budget\n"
                  "      Instant is the default. Quick and Deep may repeat the prompt locally before answering.\n"
+                 "      --moe-auto (experimental automatic static placement, answers may change)\n"
                  "      --moe-static --backend cpu|cuda [--gpu-blocks N] [--cpu-expert-blocks N] (experimental)\n"
                  "      --engine-dir DIR [--backend cpu|vulkan|cuda] [--tokens N] [planning options]\n"
                  "      Raw completion, one conversation. Task completion is for the verified Stories fixture.\n"
@@ -356,6 +357,12 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
             if (option == L"--advanced") { request.advanced = true; continue; }
             if (option == L"--validated-only") { request.validated_only = true; continue; }
             if (option == L"--require-gpu") { request.require_gpu = true; continue; }
+#ifndef MIQOS_PROBE
+            if (command.run && option == L"--moe-auto" && !request.experimental_moe) {
+                request.experimental_moe = true;
+                continue;
+            }
+#endif
             if (command.run && option == L"--moe-static" && !run.static_moe) { run.static_moe = true; continue; }
             if (command.run && option == L"--capacity") { run.capacity = true; continue; }
             if (command.run && option == L"--no-history") { run.persist = false; continue; }
@@ -503,6 +510,9 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
         if (run.capacity || mode_set || goal_set || requests_set) return false;
         run.fixed_backend = true;
 #endif
+        if (request.experimental_moe && (!run.automatic || run.static_moe || run.capacity ||
+            run.fixed_backend || request.advanced || request.auto_cache ||
+            (request.fixed_cache && request.fixed_cache != planning::Cache::f16))) return false;
         if (run.static_moe) {
             if (!run.fixed_backend || run.target == planning::Target::vulkan || run.capacity ||
                 mode_set || goal_set || requests_set || !run.history.empty() || run.optimization.seconds ||
