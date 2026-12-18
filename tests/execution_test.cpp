@@ -19,7 +19,7 @@ int simulated_worker(const wchar_t* number) {
     if (!c) return 9;
     switch (c->job.tokens) {
     case 1:
-        if (std::string_view(c->job.prompt) != R"(" & echo test | < > %PATH%)") return 10;
+        if (std::string_view(c->prompt) != R"(" & echo test | < > %PATH%)") return 10;
         emit(*c, "start\x1b\n");
         Sleep(30);
         emit(*c, "end");
@@ -159,10 +159,10 @@ void identity() {
 void isolation(const wchar_t* file_name) {
     auto file = own(CreateFileW(file_name, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr));
     CHECK(digest(file.get()) == digest(file.get()));
-    Job j{};
+    Launch j{};
     j.file = file.get();
     j.ram.allowed_bytes = j.policy.ram.cap_bytes = 256 * mib;
-    strcpy_s(j.prompt, R"(" & echo test | < > %PATH%)");
+    j.prompt = R"(" & echo test | < > %PATH%)";
     j.tokens = 1;
     std::ostringstream text;
     auto* original = std::cout.rdbuf(text.rdbuf());

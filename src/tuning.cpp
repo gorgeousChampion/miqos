@@ -147,6 +147,7 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
     if (o.capacity) {
         std::cout << "Model-declared context " << model.info.attention.context.value_or(0)
                   << ". Adapter policy ceiling 1048576, one sequence. Backend allocation unverified.\n"
+                  << "Prompt input is limited to 1 MiB of UTF-8. Tokenization is model-specific.\n"
                   << "Estimates include " << o.tokens << " reply tokens. Empirical and retrieval limits unknown.\n";
         bool found = false;
         for (const auto& format : profiles) {
@@ -179,7 +180,7 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
     }
     const auto length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, o.prompt.data(),
                                            static_cast<int>(o.prompt.size()), nullptr, 0, nullptr, nullptr);
-    if (length <= 0 || length > 8192) throw std::runtime_error("Invalid or oversized prompt.");
+    if (length <= 0 || static_cast<Count>(length) > prompt_limit) throw std::runtime_error("Invalid or oversized prompt.");
     const opt::Work work{static_cast<Count>(length), o.tokens, o.optimization.requests, false,
                          o.optimization.force_calibration};
     auto space = opt::generate(hw, model, r, registry, proof, o.optimization.goal, work);

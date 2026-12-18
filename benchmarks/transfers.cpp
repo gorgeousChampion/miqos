@@ -75,7 +75,7 @@ int wmain(int argc, wchar_t** argv) {
         if (argc != 3) return 1;
         const bool gpu = std::wstring_view(argv[1]) == L"gpu";
         if (!gpu && std::wstring_view(argv[1]) != L"cpu") return 1;
-        Job j{};
+        Launch j{};
         j.policy.ram.cap_bytes = 1536 * mib;
         if (gpu) j.policy.gpu.cap_bytes = 768 * mib;
         const auto hw = std::get<HardwareProfile>(detect_hardware(gpu ? GpuProbe::windows : GpuProbe::passive));

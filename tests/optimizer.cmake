@@ -39,3 +39,23 @@ execute_process(COMMAND "${CLI}" run --capacity --engine-dir "${ENGINE}" --task 
 if(NOT code EQUAL 0 OR NOT output MATCHES "maximum within request 128" OR output MATCHES "Verifying engine")
     message(FATAL_ERROR "Unexpected estimate-only result ${output}")
 endif()
+
+function(prompt_case name content expected pattern)
+    set(path "${CMAKE_CURRENT_BINARY_DIR}/prompt-${name}.txt")
+    file(WRITE "${path}" "${content}")
+    execute_process(COMMAND "${CLI}" run --engine-dir "${ENGINE}" --prompt-file "${path}"
+        --task completion --ram-mib 1536 --context 128 --tokens 16 --no-history "${STORIES}"
+        RESULT_VARIABLE code OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 20)
+    if(NOT code EQUAL expected OR NOT "${output}${error}" MATCHES "${pattern}")
+        message(FATAL_ERROR "Unexpected prompt result ${code} ${output} ${error}")
+    endif()
+endfunction()
+string(ASCII 239 187 191 bom)
+string(ASCII 255 invalid)
+prompt_case(bom "${bom}Once upon a time" 0 "input=5 output=16")
+prompt_case(binary "${invalid}" 1 "valid UTF-8")
+string(REPEAT "a " 5000 too_long)
+prompt_case(tokens "${too_long}" 1 "exceeds context")
+string(REPEAT "a" 1048577 oversized)
+prompt_case(bytes "${oversized}" 1 "up to 1 MiB")
+run_case(1 "Invalid options" --prompt-file unused)

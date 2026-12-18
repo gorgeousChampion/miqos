@@ -305,6 +305,7 @@ static void print_hardware(const HardwareProfile& profile) {
 static void usage() {
     std::cout << "miqos inspect <file.gguf>\n"
                  "miqos run --prompt TEXT --ram-mib N [--gpu-mib N] [options] <file.gguf>\n"
+                 "      Use --prompt-file PATH instead of --prompt for local UTF-8 text up to 1 MiB.\n"
                  "miqos run --capacity --ram-mib N [--gpu-mib N] [options] <file.gguf> (estimate only)\n"
                  "      --optimize instant|quick|deep [--seconds N] [--history DIR | --no-history]\n"
                  "      --objective balanced|generation|prefill|first|latency|context|efficiency|responsive\n"
@@ -418,7 +419,12 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
             continue;
         }
         if (command.run && option == L"--engine-dir") { command.execution.engine = value; continue; }
-        if (command.run && option == L"--prompt") { command.execution.prompt = value; continue; }
+        if (command.run && (option == L"--prompt" || option == L"--prompt-file")) {
+            if (!run.prompt.empty() || !run.prompt_file.empty() || value.empty()) return false;
+            if (option == L"--prompt") run.prompt = value;
+            else run.prompt_file = value;
+            continue;
+        }
         if (command.recommend && option == L"--task") {
             if (value == L"math") request.task = planning::Task::math;
             else if (command.run && value == L"completion") request.task = planning::Task::completion;
@@ -478,7 +484,7 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
     if (command.run) {
 #ifndef MIQOS_PROBE
         if (run.capacity) {
-            if (mode_set || goal_set || requests_set || !run.prompt.empty() || !run.history.empty()) return false;
+            if (mode_set || goal_set || requests_set || !run.prompt.empty() || !run.prompt_file.empty() || !run.history.empty()) return false;
             run.optimization.goal = opt::Goal::context;
         }
         run.automatic = run.capacity || mode_set || goal_set || requests_set || !run.fixed_backend || run.engine.empty();
@@ -492,7 +498,7 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
             policy.responsiveness = miqos::Responsiveness::responsive;
         }
         return command.files.size() == 1 && (run.automatic || !run.engine.empty()) &&
-            (run.capacity || !run.prompt.empty()) && run.tokens && run.tokens <= 2048 && (run.persist || run.history.empty()) &&
+            (run.capacity || !run.prompt.empty() || !run.prompt_file.empty()) && run.tokens && run.tokens <= 2048 && (run.persist || run.history.empty()) &&
             (!run.optimization.seconds || run.optimization.mode != opt::Mode::instant) &&
             (run.optimization.requests == 1 || run.persist) &&
             (!run.optimization.force_calibration || (run.optimization.mode == opt::Mode::deep && run.persist)) &&
@@ -615,7 +621,7 @@ int wmain(int argc, wchar_t** argv) {
             command.execution.model = command.files.front();
             command.execution.telemetry = command.probe == GpuProbe::include_nvml;
             command.execution.details = command.details;
-            const auto status = miqos::execution::run(profile, command.request, command.execution);
+            const auto status = miqos::execution::run(profile, command.request, std::move(command.execution));
 #ifdef MIQOS_PROBE
             if (!status) idle_window("unloaded");
 #endif

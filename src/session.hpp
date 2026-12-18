@@ -43,7 +43,12 @@ struct Job {
     bool gpu_cache{}, telemetry{};
     Cache cache = Cache::f16;
     wchar_t directory[2048]{};
-    char prompt[8193]{};
+};
+
+// Keep the parent copy off the stack and transfer bytes, never pointers.
+inline constexpr Count prompt_limit = 1u << 20;
+struct Launch : Job {
+    std::string prompt;
 };
 
 struct Metrics {
@@ -65,6 +70,7 @@ struct Channel {
     probe::Trace trace;
 #endif
     Job job;
+    char prompt[prompt_limit + 1]{};
     volatile LONG cancel{}, written{};
     volatile LONG flash_confirmed{}, cache_confirmed{};
     char stream[256 * 1024]{};
@@ -85,7 +91,7 @@ struct Observation {
     optimization::Sample sample;
     bool expired{};
 };
-int supervise(const Job&, std::stop_token, Bytes* reduced_gpu_cap = nullptr, Observation* trial = nullptr,
+int supervise(const Launch&, std::stop_token, Bytes* reduced_gpu_cap = nullptr, Observation* trial = nullptr,
               bool console_owned = false);
 int serve(std::wstring_view, void (*adapter)(Channel&));
 std::string digest(HANDLE file, const std::function<bool()>& abort = {});

@@ -174,7 +174,7 @@ void emit(Channel& c, std::string_view piece) {
     InterlockedExchange(&c.written, pos);
 }
 
-int supervise(const Job& j, std::stop_token stop, Bytes* reduced_gpu_cap, Observation* trial, bool console_owned) {
+int supervise(const Launch& j, std::stop_token stop, Bytes* reduced_gpu_cap, Observation* trial, bool console_owned) {
     std::optional<Console> console;
     if (!console_owned) console.emplace();
     const auto started = steady_clock::now();
@@ -184,6 +184,8 @@ int supervise(const Job& j, std::stop_token stop, Bytes* reduced_gpu_cap, Observ
     View view(mapping.get());
     Channel& c = *new (view.data) Channel{};
     c.job = j;
+    check(j.prompt.size() <= prompt_limit && j.prompt.find('\0') == std::string::npos, "Invalid prompt bytes.");
+    std::copy(j.prompt.begin(), j.prompt.end(), c.prompt);
     HANDLE copy{};
     check(DuplicateHandle(GetCurrentProcess(), j.file, GetCurrentProcess(), &copy, GENERIC_READ, TRUE, 0),
           "Cannot pass model handle.");
@@ -377,12 +379,54 @@ void validate(const Plan& p, const planning::Request& r, Count tokens) {
         "Unverified cache method or missing consent.");
 }
 
-int run(const HardwareProfile& hw, const planning::Request& r, const Options& o, std::stop_token stop) {
+#ifdef MIQOS_HAS_LLAMA
+namespace {
+std::wstring local_path(HANDLE file) {
+    check(GetFileType(file) == FILE_TYPE_DISK, "Expected a local disk file.");
+    wchar_t path[32768]{};
+    const auto n = GetFinalPathNameByHandleW(file, path, 32768, FILE_NAME_NORMALIZED);
+    check(n >= 7 && n < 32768 && path[5] == L':' && GetDriveTypeW(std::wstring(path, 7).c_str()) == DRIVE_FIXED,
+          "Execution requires a local fixed drive.");
+    return path;
+}
+
+std::wstring read_prompt(const fs::path& path) {
+    const auto absolute = fs::absolute(path);
+    check(absolute.root_name().native().size() == 2 && GetDriveTypeW(absolute.root_path().c_str()) == DRIVE_FIXED,
+          "Prompt must be on a local fixed drive.");
+    auto file = own(CreateFileW(absolute.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    local_path(file.get());
+    LARGE_INTEGER length{};
+    check(GetFileSizeEx(file.get(), &length) && length.QuadPart > 0 && length.QuadPart <= prompt_limit,
+          "Expected a nonempty prompt file up to 1 MiB.");
+    std::string bytes(length.LowPart, '\0');
+    DWORD read{};
+    check(ReadFile(file.get(), bytes.data(), length.LowPart, &read, nullptr) && read == length.LowPart,
+          "Cannot read the entire prompt.");
+    std::string_view text(bytes);
+    if (text.starts_with("\xef\xbb\xbf")) text.remove_prefix(3);
+    check(!text.empty() && text.find('\0') == text.npos, "Empty or binary prompt.");
+    std::wstring result(text.size(), L'\0');
+    const auto count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
+        static_cast<int>(text.size()), result.data(), static_cast<int>(result.size()));
+    check(count > 0, "Prompt file must contain valid UTF-8.");
+    result.resize(count);
+    return result;
+}
+} // namespace
+#endif
+
+int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::stop_token stop) {
 #ifndef MIQOS_HAS_LLAMA
     (void)hw; (void)r; (void)o; (void)stop;
     throw std::runtime_error("Offline build. Run scripts/fetch-llama.ps1 and reconfigure.");
 #else
-    check((o.capacity || !o.prompt.empty()) && o.prompt.size() <= 8192 && !o.model.empty() && (!o.engine.empty() || o.automatic),
+    if (!o.prompt_file.empty()) {
+        check(!o.capacity && o.prompt.empty(), "Provide exactly one prompt source.");
+        o.prompt = read_prompt(o.prompt_file);
+    }
+    check((o.capacity || !o.prompt.empty()) && o.prompt.size() <= prompt_limit && !o.model.empty() && (!o.engine.empty() || o.automatic),
           "Provide an engine directory, one model and a prompt.");
     Console console;
     auto abort = [&] { return stop.stop_requested() || InterlockedCompareExchange(&interrupted, 0, 0); };
@@ -409,11 +453,7 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
 #endif
     auto file = own(CreateFileW(o.model.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                 OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
-    check(GetFileType(file.get()) == FILE_TYPE_DISK, "Expected a local model file.");
-    wchar_t path[32768]{};
-    const auto n = GetFinalPathNameByHandleW(file.get(), path, 32768, FILE_NAME_NORMALIZED);
-    check(n >= 7 && n < 32768 && path[5] == L':' && GetDriveTypeW(std::wstring(path, 7).c_str()) == DRIVE_FIXED,
-          "Execution requires a local fixed drive.");
+    const auto path = local_path(file.get());
     auto result = gguf::inspect(path);
     if (auto* error = std::get_if<gguf::Error>(&result)) throw std::runtime_error(error->message);
     Model model{"Local model", std::get<gguf::Inspection>(std::move(result)), {}, 0};
@@ -481,7 +521,7 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
         validate(p, policy, o.tokens);
         const auto& k = p.key;
         check(budgets.fits(p.allocation), "Parent resource check failed.");
-        Job j{};
+        Launch j{};
         j.file = file.get();
         j.policy = policy.limits;
         j.ram = budgets.ram;
@@ -512,8 +552,13 @@ int run(const HardwareProfile& hw, const planning::Request& r, const Options& o,
         check(dir.native().size() < std::size(j.directory) && GetDriveTypeW(dir.root_path().c_str()) == DRIVE_FIXED,
               "Expected a local engine directory.");
         std::copy(dir.native().begin(), dir.native().end(), std::begin(j.directory));
-        check(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, o.prompt.c_str(), -1, j.prompt,
-              sizeof(j.prompt), nullptr, nullptr) > 0, "Invalid or oversized prompt.");
+        const auto length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, o.prompt.data(),
+            static_cast<int>(o.prompt.size()), nullptr, 0, nullptr, nullptr);
+        check(length > 0 && static_cast<Count>(length) <= prompt_limit, "Invalid or oversized prompt.");
+        j.prompt.resize(length);
+        check(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, o.prompt.data(),
+            static_cast<int>(o.prompt.size()), j.prompt.data(), length, nullptr, nullptr) == length,
+            "Invalid prompt encoding.");
         check(SetFilePointerEx(j.file, {}, nullptr, FILE_BEGIN), "Cannot rewind locked model.");
         return j;
     };

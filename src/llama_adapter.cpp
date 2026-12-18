@@ -65,8 +65,8 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
     require(api.llama_model_n_layer(model.get()) == static_cast<int>(j.layers), "Model layer count changed.");
     const auto* vocab = api.llama_model_get_vocab(model.get());
     require(vocab && api.llama_vocab_n_tokens(vocab) > 0, "Vocabulary is unavailable.");
-    std::vector<llama_token> input(std::min(j.context, 16384u));
-    int count = api.llama_tokenize(vocab, j.prompt, static_cast<int>(std::strlen(j.prompt)), input.data(),
+    std::vector<llama_token> input(j.context - j.tokens);
+    int count = api.llama_tokenize(vocab, c.prompt, static_cast<int>(std::strlen(c.prompt)), input.data(),
                                    static_cast<int>(input.size()), true, false);
     require(count > 0 && static_cast<Count>(count) <= j.context - j.tokens,
             "Prompt plus requested reply exceeds context or tokenizer limit.");
@@ -264,7 +264,7 @@ void run_llama(Channel& c) {
             j.threads && j.threads <= 1024 && j.layers && j.layers <= 256 &&
             j.offload <= j.layers + 1 && (j.offload != 0) == j.need.luid.has_value() &&
             (j.need.luid ? j.target == Target::vulkan || j.target == Target::cuda : j.target == Target::cpu) &&
-            strnlen_s(j.prompt, std::size(j.prompt)) < std::size(j.prompt) &&
+            strnlen_s(c.prompt, std::size(c.prompt)) < std::size(c.prompt) &&
             wcsnlen_s(j.directory, std::size(j.directory)) < std::size(j.directory) &&
             !cancelled(c), "Invalid worker configuration.");
     // The official DLL uses the release UCRT, even when Miqos is a Debug
