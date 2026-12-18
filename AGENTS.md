@@ -1,5 +1,13 @@
 # Working on Miqos
 
+## V1 scope freeze
+
+Follow the remaining V1 sequence in ROADMAP.md. Prioritize a lightweight,
+reliable hardware-aware application for non-technical users. Only genuine
+correctness, security or safety defects justify independent scope expansion.
+Record future ideas in RESEARCH_BACKLOG.md. Defer research integrations,
+dependencies and abstractions solely for post-release features.
+
 Read [HANDOFF.md](HANDOFF.md) and [DECISIONS.md](DECISIONS.md) at the start of every session. Compare the handoff's
 next action with Git status and the latest local checkpoint. Repeat a
 completed step only when the evidence is stale, the code changed, or the

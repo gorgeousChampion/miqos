@@ -432,3 +432,12 @@ while quality parity remains unverified. Keep MoE explicit and omit
 automatic tuning and history reuse. Do not retune memory reserves from
 one cold sample. Revisit with matched power, several prompts and per-op
 traces if needed. See docs/benchmarks/019-moe-execution.md.
+
+## 6D.2C - V1 scope freeze
+
+The owner froze V1 through 7C in ROADMAP.md. Ship a reliable lightweight
+hardware-aware local application for non-technical users. Limit independent
+scope expansion to genuine correctness, security or safety defects. Keep
+post-release work in RESEARCH_BACKLOG.md and avoid dependencies or
+abstractions solely for those candidates. Revisit after release or on an
+explicit owner scope change.

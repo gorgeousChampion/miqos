@@ -93,7 +93,21 @@ for the selection rules, safety boundaries and resource targets.
 | 6D.1 KV-cache compression and long-context planning | Implemented for verified dense cache profiles with explicit consent and bounded prompt files | [Capability matrix](docs/kv-cache.md) and [017](docs/benchmarks/017-kv.md) record 25 sealed observations, exact cache accounting, quality failures and 4K CUDA execution. 8K through 128K planning is synthetic. TurboQuant remains outside the pinned adapter |
 | 6D.2A MoE architecture inspection and heterogeneous memory planning | Implemented for explicit shard groups and uniform packed Llama, Qwen2 MoE and Qwen3 MoE layouts | [018](docs/benchmarks/018-moe.md) covers 27 synthetic capacity scenarios, host overrides, memory and commit constraints, and later model candidates. Real expert allocation, performance and quality remain unverified |
 | 6D.2B Controlled heterogeneous MoE execution | Implemented opt-in static CPU and CUDA placement with tensor verification | [019](docs/benchmarks/019-moe-execution.md) records 7 OLMoE smoke trials including 2048 and 3500 MiB GPU caps. Quality differences block automatic tuning |
-| 7. GUI and release | Provide a simple task-first interface, package separately from engines and models, document installation and licensing | Clean Windows 11 install and removal, end-to-end smoke tests, startup, idle CPU/RAM, unloaded VRAM and package size |
+| 6D.2C | Automatic MoE placement optimization and numerical correctness validation | In progress |
+| 6D.2D | Independent heterogeneous inference validation | Planned |
+| 6D.3 | Existing memory mapping, locking and transfer optimization | Planned |
+| 6D.4 | Backend selection and integration | Planned |
+| 6E | Persistent profiles and overhead reduction | Planned |
+| 6F | Comprehensive competitive validation | Planned |
+| 7A | GUI design and implementation | Planned |
+| 7B | Model discovery, downloads and management | Planned |
+| 7C | Packaging, installer and release testing | Planned |
+
+**V1 scope freeze.** This sequence is fixed through 7C. Prioritize a
+lightweight, reliable hardware-aware local application for non-technical
+users. Limit independent expansion to genuine correctness, security or
+safety fixes. Defer other technologies and supporting abstractions to
+the [post-release research backlog](RESEARCH_BACKLOG.md).
 
 Across steps 2–6, add vendor-specific probes only where they resolve an
 observed gap. Check NVIDIA, AMD and Intel independently and label untested
