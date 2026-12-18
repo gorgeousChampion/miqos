@@ -31,9 +31,10 @@ inventory can still include notes about missing or unsupported features.
   relationship to unique learned parameters.
 - **Split metadata** includes the zero-based shard index, count and optional
   declared total tensor count. The CLI uses one-based numbering. Totals
-  describe only the selected file. Continuation shards may omit architecture.
-  No siblings are opened or assumed present. Detection uses metadata and
-  does not infer a split from a filename.
+  describe only the selected file unless the caller passes all ordered
+  paths with `inspect --shards` or `recommend --shards`. Continuations can
+  omit architecture. See [MoE and shard inspection](moe.md) for aggregation,
+  validation limits and per-block routed, shared and dense byte summaries.
 - **Estimates** use the declared attention dimensions. For a single dense
   sequence with FP16 keys and values, bytes per token are
   `2 × layers × KV heads × (key width + value width)`. Missing KV heads
@@ -43,8 +44,8 @@ inventory can still include notes about missing or unsupported features.
   overflow. Training context is not a measured memory limit.
 - KV estimates cover `llama`, `qwen2`, `qwen3`, `qwen2moe` and `qwen3moe` with usable
   scalar dimensions. Unknown architectures, per-layer dimensions, declared
-  non-model artifacts, sliding windows, empty inventories and multipart
-  shards do not receive that estimate. The approximation excludes batching,
+  non-model artifacts, sliding windows, empty inventories and incomplete
+  shard sets do not receive that estimate. The approximation excludes batching,
   allocator overhead, cache padding, model mapping, runtime workspaces and
   engine-specific behavior. The separate [planner](recommendations.md)
   requires additional evidence for placement. Neither promises loadability.

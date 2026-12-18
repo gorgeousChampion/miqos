@@ -44,15 +44,15 @@ See [the measurements](benchmarks/007-planning.md) for process costs.
 ## Eligibility before ranking
 
 1. The [GGUF reader](gguf.md) checks each directory. The planner needs a
-   complete file, known recipe and encodings, quantization version 2 for
+   complete file or validated shard group, known recipe and encodings, quantization version 2 for
    compressed weights, tokenizer type and vocabulary, context and geometry.
    It rejects unsupported reader notes, missing fields, inconsistent shapes,
    unknown block tensors, incomplete expert groups and unsupported layouts.
    Placement covers conventional Llama and Qwen2/3 dense layouts, plus
-   uniform Llama and Qwen3 MoE layouts with explicit expert width. Limits
+   uniform Llama, Qwen2 MoE with a shared branch and Qwen3 MoE. Limits
    include 256 blocks, 65,536 embedding width, 1,024 heads, 1,024 elements
-   per head, 1,048,576 feed-forward width and 1,024 experts. Other variants,
-   including shared-expert Qwen2 MoE, need separate cost models.
+   per head, 1,048,576 feed-forward width and 1,024 experts. See the
+   [MoE planning profile](moe.md) for required shapes and exclusions.
 2. Local suitability is deliberately narrow. A name and a whole-word
    instruct or chat marker in the name or fine-tuning label are required.
    Math also needs math. Code needs code or coder. Chat and summary use
@@ -78,6 +78,9 @@ See [the measurements](benchmarks/007-planning.md) for process costs.
    or unsupported features exclude the affected path. This is a preliminary
    screen for the [Vulkan backend](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-vulkan/ggml-vulkan.cpp).
    Shader dispatch, allocation limits and specific kernels remain untested.
+   For MoE-only inventories, a discrete NVIDIA adapter with PCI identity
+   and a CUDA driver file also enables experimental CUDA planning.
+   Neither that screen nor the static overrides authorize MoE execution.
 5. A candidate must meet the required context, quality floor, thread
    reserve, evidence policy and each applicable [resource budget](memory.md).
    The CPU thread suggestion starts at physical cores. Balanced reserves
@@ -150,7 +153,7 @@ clock rate or file size.
   most 80% of every allowance. Balanced and quality prefer standard cache
   before longer context.
 - Further ties favor more weight bytes on the GPU as a fraction of
-  resident weights, cache near the blocks, less cache compression, lower
+  resident weights (active byte share for MoE), cache near the blocks, less cache compression, lower
   maximum budget utilization, smaller downloads and stable identity.
   GPU placement is a heuristic. Integrated graphics or transfers can
   invalidate it. Experimental means explicit but incomplete evidence.

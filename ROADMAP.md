@@ -17,7 +17,9 @@ and cross-process GPU record reuse. GPU ranking under fluctuating power
 and request-level cost recovery remain unproven. 6D.1 adds opt-in
 KV-cache precision and context planning. The bounded 4K runs established
 cache savings and exposed a Q4-key quality failure. Larger contexts still
-need approved long-context models and runtime evidence.
+need approved long-context models and runtime evidence. 6D.2A adds
+[MoE inspection and heterogeneous planning](docs/moe.md). MoE and
+split-model execution remain outside this milestone.
 
 ## Repository audit, 16 December 2026
 
@@ -88,6 +90,7 @@ for the selection rules, safety boundaries and resource targets.
 | 6C.4 Independent evaluation | Completed, targets missed | [015](docs/benchmarks/015-heldout.md) covers cold regret, resident comparisons, capped placement and calibration cost on fresh prompts |
 | 6C.5 Optimizer reliability and calibration economics | Implemented and smoke tested | [016](docs/benchmarks/016-reliability.md) covers history gates, incumbent protection, calibration admission and standalone suites |
 | 6D.1 KV-cache compression and long-context planning | Implemented for verified dense cache profiles with explicit consent and bounded prompt files | [Capability matrix](docs/kv-cache.md) and [017](docs/benchmarks/017-kv.md) record 25 sealed observations, exact cache accounting, quality failures and 4K CUDA execution. 8K through 128K planning is synthetic. TurboQuant remains outside the pinned adapter |
+| 6D.2A MoE architecture inspection and heterogeneous memory planning | Implemented for explicit shard groups and uniform packed Llama, Qwen2 MoE and Qwen3 MoE layouts | [018](docs/benchmarks/018-moe.md) covers 27 synthetic capacity scenarios, host overrides, memory and commit constraints, and later model candidates. Real expert allocation, performance and quality remain unverified |
 | 7. GUI and release | Provide a simple task-first interface, package separately from engines and models, document installation and licensing | Clean Windows 11 install and removal, end-to-end smoke tests, startup, idle CPU/RAM, unloaded VRAM and package size |
 
 Across steps 2–6, add vendor-specific probes only where they resolve an
