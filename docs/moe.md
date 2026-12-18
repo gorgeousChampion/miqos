@@ -4,7 +4,8 @@ Milestone 6D.2A covers offline inspection and experimental planning.
 6D.2B adds opt-in static execution on CPU or one discrete CUDA device
 for compatible single-file models. See [018](benchmarks/018-moe.md) for
 synthetic planning and [019](benchmarks/019-moe-execution.md) for real
-OLMoE validation and quality limits.
+OLMoE validation and quality limits. [020](benchmarks/020-moe-auto.md)
+adds experimental automatic placement and direct numerical checks.
 
 ```powershell
 $exe = '.\build\m6d2a\Release\miqos.exe'
@@ -163,15 +164,25 @@ device byte share for MoE after evidence and policy checks. The separate
 [optimizer forecast](../src/optimizer.cpp) uses the following heuristic
 for a batch of n tokens.
 
-* Model one read per distinct routed slice. For decode n=1. For prefill
-  use up to `min(E,k × n)` distinct slices per block in each microbatch
-  of at most 128 tokens. Repeated routes may reuse data. Repeated physical
-  reads can cost more than logical traffic.
-* Add the host and device terms `max(bytes/bandwidth, 2 × n × active_elements/ops_rate)`.
-  Use existing core, topology and power heuristics for bandwidth. Nominal
-  compute is 32 GOP/s per effective CPU thread and 6 or 3 TOP/s for CUDA
-  or Vulkan before scaling. These assumptions ignore kernel-specific
-  unpacking costs. Quantization enters through each tensor's row size.
+* Estimate the number of distinct experts per microbatch by summing
+  selection probabilities. For each expert the chance of no selection
+  across n independent uniform k-of-E routes is (1 - k/E)^n. Expected
+  distinct slices D = E times (1 - (1 - k/E)^n). Decode uses D = k.
+  For 64 experts with k = 8, 36 prompt tokens touch about 63.5 slices
+  in expectation. The optimizer estimates the prompt length from UTF-8
+  bytes and uses up to 128 tokens per baseline batch. Correlated routes
+  can produce more reuse. Physical rereads can cost more.
+* For each pool use max(logical bytes / bandwidth, operations / rate).
+  The read proxy is always-used bytes plus routed bytes times D/E.
+  The operation proxy includes two operations per active element per
+  token, five per expert per block per token for router normalization
+  and 2 times query heads times (dk + dv) per visible position per block
+  for attention. Assign attention to the cache device. Approximate visible
+  positions by half the batch plus half a token for prefill and prompt
+  plus half the reply for decode. Prior batches can increase this cost.
+  Core topology and power scale the bandwidth assumptions. Nominal compute
+  is 32 GOP/s per effective CPU thread and 6 TOP/s for CUDA before scaling.
+  Quantization enters through row size. Kernel unpacking costs are unknown.
 * Model FP32 hidden activations at the CPU/GPU boundary and two crossings
   per split FFN. With host KV, also charge Q/K/V and attention output per
   GPU block using `4 × (query_heads + KVheads) × (dk + dv)` bytes.
@@ -185,3 +196,42 @@ These constants are ranking assumptions. The OLMoE smoke timings in
 Routing distributions, kernel fusion, transfers of indices/logits, thermal
 limits, overlap and paging can invalidate the forecast. No precise token
 rate or usable long-context claim follows from a successful estimate.
+
+## Automatic static search
+
+For L blocks, G GPU blocks and N initial CPU expert blocks, require
+0 <= G <= L and L - G <= N <= L. Conventional offload has N = L - G.
+Extra CPU expert overrides number N - (L - G). For example G = 16,
+N = 8 on 16 blocks retains attention, routers and any shared experts
+on device but adds 16 activation crossings. G = 8, N = 8 avoids these
+crossings and moves eight entire attention blocks to the host. Both
+keep all expert weights resident across RAM and VRAM.
+
+The experimental optimizer considers every G. At partial depths it
+samples extra prefixes at stride 1 + floor(G/9), including both ends.
+With every attention block offloaded it considers every prefix. CPU
+is separate. The live adapter supports one sequence, untied output,
+CPU or one discrete CUDA device, F16 KV on host or following blocks,
+and Flash Attention off. Unsupported cache precisions are excluded.
+Candidate generation preserves model, required context, core reservation,
+GPU requirement and user budgets. The host ceiling also bounds private
+commit including potential graphics backing. Forecasts never authorize
+paging or more residency than the current allowances permit.
+
+Keep the best score per backend, adapter, thread count, KV setting,
+context, offload band and expert family. Vary threads around available
+physical cores, performance cores and bandwidth saturation. Test batch
+and microbatch 128/64 and 64/64 around eligible 128/128 leaders. CPU
+affinity is also a measured-only variant. Diversify the leading candidates
+across placement families before bounded Quick or Deep calibration.
+
+Instant uses estimates and compatible history. Quick and Deep reuse the
+existing expected-request cost gate and at most 7 and 14 trial launches.
+In calibration, hash first-step raw float logits and greedy response IDs
+together. Reject a different signature even if the challenger is faster.
+Require three comparable samples per arm and a worst cost below 95%
+of the incumbent's best cost for promotion. Protected history includes
+the CPU expert prefix for MoE. Disjoint powers, stale identity and
+incompatible peaks cannot authorize selection. No speed measurement
+certifies semantic quality. Only the comparable baseline is eligible
+for reversion after a measured choice and every launch rechecks resources.

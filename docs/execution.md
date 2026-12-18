@@ -47,11 +47,31 @@ drive and one sequence. It uses raw prompts, greedy decoding and a maximum
 of 2,048 output tokens. Provide either `--prompt` text or `--prompt-file`
 with local UTF-8 text up to 1 MiB. The tokenizer rejects a prompt that
 leaves insufficient room for the reply. The adapter currently excludes multipart files
-and integrated GPU plans. MoE requires the explicit static mode below.
+and integrated GPU plans. MoE requires explicit consent via one of the two modes below.
 Automatic Flash Attention trials are
 limited to full CUDA offload with standard FP16 device KV. The
 `--task completion` entry is reserved for the approved Stories fixture
 identified by SHA-256. It leaves the regular model license policy in force.
+
+## Experimental automatic MoE
+
+Use `--moe-auto` to let Miqos choose the CPU and GPU split. This opts
+into possible answer changes. The [numerical controls](benchmarks/020-moe-auto.md)
+found retrieval failures even with exact requested tensor placement.
+There is no automatic MoE path for quality priority or validated-only
+requests. Use a compatible single-file model with separate output weights.
+The same tensor audit, resource ceilings and worker isolation apply.
+
+~~~powershell
+$model = '.\build\m6d2b\OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf'
+.\build\m6d2c\Release\miqos.exe run --moe-auto --ram-mib 7168 --gpu-mib 3500 --context 512 --tokens 24 --prompt "The first prime number is" --no-history $model
+~~~
+
+Instant is the default. Quick and Deep retain the usual cost checks and
+protected history. See the [selection policy](moe.md#automatic-static-search).
+Only a comparable, resource-safe incumbent can replace a measured winner.
+If the remaining allowance cannot cover that plan the request stops.
+The manual placement switches below are mutually exclusive with this mode.
 
 ## Controlled static MoE
 
