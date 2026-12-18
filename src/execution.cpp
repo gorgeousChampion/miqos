@@ -308,6 +308,10 @@ int supervise(const Launch& j, std::stop_token stop, Bytes* reduced_gpu_cap, Obs
 #ifdef MIQOS_PROBE
     probe::report(c.trace, c.job.probe_options, {c.stream, static_cast<size_t>(offset)});
 #endif
+#ifdef MIQOS_HOLDOUT
+    if (!trial) holdout::report(c.held, j.direct, c.stats.input, c.stats.output,
+                                {c.stream, static_cast<size_t>(offset)});
+#endif
     if (trial) {
         const auto& s = c.stats;
         trial->sample = {trial->sample.first_ms, elapsed_ms(), s.generation_ms, s.input, s.output,
@@ -561,6 +565,9 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
         const auto& k = p.key;
         check(budgets.fits(p.allocation), "Parent resource check failed.");
         Launch j{};
+#ifdef MIQOS_HOLDOUT
+        j.direct = o.static_moe;
+#endif
         j.file = file.get();
         j.policy = policy.limits;
         j.ram = budgets.ram;
@@ -604,6 +611,13 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
         check(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, o.prompt.data(),
             static_cast<int>(o.prompt.size()), j.prompt.data(), length, nullptr, nullptr) == length,
             "Invalid prompt encoding.");
+#ifdef MIQOS_HOLDOUT
+        // Re-score the delivered placement after planning for independent
+        // error analysis. This diagnostic cannot affect candidate ranking.
+        const auto estimate = optimization::predict(hw, p, {static_cast<Count>(j.prompt.size()), j.tokens});
+        std::fprintf(stderr, "\nFORECAST interval=%.9f prompt=%.9f inputs=%u\n",
+                     estimate.interval, estimate.prompt, estimate.inputs);
+#endif
         check(SetFilePointerEx(j.file, {}, nullptr, FILE_BEGIN), "Cannot rewind locked model.");
         return j;
     };

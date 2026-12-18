@@ -217,9 +217,29 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
             "Backend did not confirm requested K and V formats.");
     require(cp.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_ENABLED || InterlockedCompareExchange(&c.flash_confirmed, 0, 0) == 1,
             "Backend did not confirm Flash Attention.");
+#ifdef MIQOS_HOLDOUT
+    auto& held = c.held;
+    held.vocab = static_cast<unsigned>(api.llama_vocab_n_tokens(vocab));
+    require(observer && held.vocab && held.vocab <= std::size(held.logits) &&
+            s.input <= std::size(held.prompt) && j.tokens <= std::size(held.generated),
+            "Unsupported validation configuration.");
+    std::copy_n(input.data(), s.input, held.prompt);
+    const auto direct = symbol<int32_t (*)(llama_context*, llama_batch)>(api.llama, "llama_decode");
+    auto raw_decode = [&](std::span<const llama_token> tokens) {
+        llama_batch raw{};
+        raw.n_tokens = static_cast<int>(tokens.size());
+        raw.token = const_cast<llama_token*>(tokens.data()); // b13361 reads IDs
+        require(!cancelled(c) && direct(ctx, raw) == 0, "Direct decode stopped.");
+    };
+#endif
     llama_pos position = 0;
     const auto decode = [&](std::span<const llama_token> tokens) {
         require(!cancelled(c), "Cancelled or runtime budget exceeded.");
+#ifdef MIQOS_HOLDOUT
+        if (j.direct) {
+            raw_decode(tokens);
+        } else {
+#endif
         api.llama_batch_ext_clear(batch.get());
         for (size_t i = 0; i < tokens.size(); ++i) {
             const auto idx = api.llama_batch_ext_add_token(batch.get(), 0, tokens[i]);
@@ -230,6 +250,9 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
         }
         require(api.llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0,
                 "Decode failed, cancelled or out of cache space.");
+#ifdef MIQOS_HOLDOUT
+        }
+#endif
         api.llama_synchronize(ctx);
         if (observer && !observer->done) {
             require(!observer->invalid && observer->audit.complete() &&
@@ -274,6 +297,12 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
             if (j.probe_options.parity && !s.output)
                 std::copy_n(logits, c.trace.parity.vocab, c.trace.parity.first);
 #endif
+#ifdef MIQOS_HOLDOUT
+            if (!j.trial) {
+                if (!s.output) std::copy_n(logits, held.vocab, held.logits);
+                held.generated[s.output] = token;
+            }
+#endif
             char piece[4096];
             const auto bytes = api.llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
             require(bytes >= 0 && bytes <= static_cast<int>(sizeof(piece)), "Invalid token encoding.");
@@ -281,6 +310,9 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
             times.push_back(Clock::now());
             if (!s.output++) {
                 first = Clock::now();
+#ifdef MIQOS_HOLDOUT
+                if (!j.trial) held.first = holdout::counter();
+#endif
                 s.first_ms = elapsed(request_start);
                 guard.decoding = true;
                 require(guard.measure(), "Runtime budget exceeded at start of generation.");
@@ -302,6 +334,28 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
         }
     };
     complete(start);
+#ifdef MIQOS_HOLDOUT
+    if (!j.trial) held.end = holdout::counter();
+    if (!j.trial && !j.direct) {
+        auto memory = api.llama_get_memory(ctx);
+        require(memory && guard.measure(), "Cannot replay held-out output.");
+        api.llama_memory_clear(memory, true);
+        for (Count i = 0; i < s.output; ++i) {
+            if (i) raw_decode({held.generated + i - 1, 1});
+            else for (Count off = 0; off < s.input; off += cp.n_batch)
+                raw_decode({held.prompt + off, std::min(cp.n_batch, s.input - off)});
+            api.llama_synchronize(ctx);
+            const auto* row = api.llama_get_logits_ith(ctx, -1);
+            require(row && guard.measure(), "Missing logits or replay pressure.");
+            for (unsigned id = 0; id < held.vocab; ++id) {
+                require(std::isfinite(row[id]), "Nonfinite direct logit.");
+                if (!i) held.error = std::max(held.error, std::abs(row[id] - held.logits[id]));
+            }
+            ++held.compared;
+            if (std::max_element(row, row + held.vocab) - row != held.generated[i]) ++held.mismatches;
+        }
+    }
+#endif
 #ifdef MIQOS_PROBE
     auto publish = [&](LONG i, Clock::time_point since) {
         c.trace.requests[i] = {s.input, s.output, s.prompt_ms, s.first_ms, s.generation_ms,

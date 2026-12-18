@@ -1,7 +1,7 @@
 # Run from any directory in a regular Windows PowerShell console.
 [CmdletBinding()]
 param(
-    [ValidateSet('cpu','gpu','gpu-small','kv-stories','kv-qwen','kv-long','moe','moe-cpu','moe-restricted','moe-experts','moe-parity','moe-auto')][string[]]$Suite = @('cpu'),
+    [ValidateSet('cpu','gpu','gpu-small','kv-stories','kv-qwen','kv-long','moe','moe-cpu','moe-restricted','moe-experts','moe-parity','moe-auto','moe-heldout')][string[]]$Suite = @('cpu'),
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$')][string]$Run = 'smoke',
     [ValidateRange(1,30)][int]$Rounds = 1,
     [ValidateRange(0,450)][int]$MaxNew = 0,
@@ -21,14 +21,19 @@ if ($cacheSuites.Count) {
 }
 $options = @('-B', '-u', $runner, '--run', $Run, '--rounds', $Rounds, '--max-new', $MaxNew)
 $moe = @($Suite | Where-Object { $_ -like 'moe*' })
-if ($Requests -gt 1 -and ($Suite.Count -ne 1 -or $Suite[0] -ne 'moe-auto')) {
-    throw 'Expected request count applies only to moe-auto.'
+if ($Requests -gt 1 -and ($Suite.Count -ne 1 -or $Suite[0] -notin 'moe-auto','moe-heldout')) {
+    throw 'Expected request count applies only to automatic MoE validation.'
 }
 if ($moe.Count) {
     if ($Suite.Count -ne 1) { throw 'Use one MoE suite per run.' }
     $options[2] = Join-Path $PSScriptRoot '..\benchmarks\moe.py'
     if ($Suite[0] -in 'moe-parity','moe-auto') {
         $options[2] = Join-Path $PSScriptRoot '..\benchmarks\moe_validation.py'
+    }
+    if ($Suite[0] -eq 'moe-heldout') {
+        $options[2] = Join-Path $PSScriptRoot '..\benchmarks\moe_heldout.py'
+        if (!$PSBoundParameters.ContainsKey('Requests')) { $Requests = 10 }
+        $options += @('--requests', $Requests)
     }
     if ($Suite[0] -eq 'moe-auto') { $options += @('--requests', $Requests) }
     if (!$Summary) {

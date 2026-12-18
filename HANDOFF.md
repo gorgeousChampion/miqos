@@ -6,4 +6,4 @@ calibration, all prior evidence and models. No production optimizer
 changes, push, downloads or dynamic caching. Stop before 6D.3.
 Use build/m6d2d and only approved OLMoE under 7168 MiB RAM and
 2048/3500/5632 MiB GPU caps. See docs/benchmarks/021-plan.md.
-Held-out inputs, scoring, order and controls frozen. No measurements yet. Next implement test-only harness, check fixtures and run at most 17 outer smoke jobs.
+26b32a8 protocol. Release test-only harness built. Synthetic direct replay and four offline heldout tests passed. Begin frozen 17-job smoke under runs/hold021. First verify one direct control, then resume.

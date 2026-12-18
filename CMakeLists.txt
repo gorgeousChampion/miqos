@@ -36,6 +36,8 @@ if(BUILD_TESTING)
     if(WIN32 AND Python3_Interpreter_FOUND)
         add_test(NAME moe.runner COMMAND "${Python3_EXECUTABLE}" -B
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/moe_runner_test.py")
+        add_test(NAME moe.heldout COMMAND "${Python3_EXECUTABLE}" -B
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/moe_heldout_test.py")
         add_test(NAME calibration.policy COMMAND "${Python3_EXECUTABLE}" -B
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/calibration_test.py")
     endif()
@@ -73,6 +75,14 @@ if(BUILD_TESTING)
         add_executable(calibration_probe benchmarks/probe.hpp src/main.cpp src/inspect_cli.cpp
                        src/execution.cpp src/llama_adapter.cpp src/tuning.cpp src/history.cpp)
         target_compile_definitions(calibration_probe PRIVATE MIQOS_HAS_LLAMA MIQOS_PROBE)
+        # Independent validation uses regular optimizer settings and the
+        # same pinned runtime. No diagnostics are compiled into miqos.
+        add_executable(moe_holdout benchmarks/holdout.hpp src/main.cpp src/inspect_cli.cpp
+                       src/execution.cpp src/llama_adapter.cpp src/tuning.cpp src/history.cpp)
+        target_compile_definitions(moe_holdout PRIVATE MIQOS_HAS_LLAMA MIQOS_HOLDOUT)
+        target_include_directories(moe_holdout PRIVATE benchmarks "${CMAKE_CURRENT_BINARY_DIR}")
+        target_include_directories(moe_holdout SYSTEM PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/llama-sdk")
+        target_link_libraries(moe_holdout PRIVATE miqos_core bcrypt crypt32)
         add_executable(idle_benchmark benchmarks/idle.cpp)
         target_link_libraries(idle_benchmark PRIVATE miqos_core)
         target_include_directories(calibration_probe PRIVATE benchmarks "${CMAKE_CURRENT_BINARY_DIR}")

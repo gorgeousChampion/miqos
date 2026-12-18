@@ -7,6 +7,9 @@
 #include <memory>
 #include <stdexcept>
 #include <chrono>
+#ifdef MIQOS_HOLDOUT
+#include "holdout.hpp"
+#endif
 #ifdef MIQOS_PROBE
 #include "probe.hpp"
 #endif
@@ -29,6 +32,9 @@ struct AdapterIdentity {
 struct Job {
     optimization::Settings settings{};
     bool trial{};
+#ifdef MIQOS_HOLDOUT
+    bool direct{};
+#endif
 #ifdef MIQOS_PROBE
     probe::Options probe_options;
 #endif
@@ -72,6 +78,9 @@ struct Metrics {
 };
 
 struct Channel {
+#ifdef MIQOS_HOLDOUT
+    holdout::Trace held;
+#endif
 #ifdef MIQOS_PROBE
     probe::Trace trace;
 #endif

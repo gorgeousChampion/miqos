@@ -130,6 +130,8 @@ struct Api : Modules {
     ENTRY(llama, llama_n_ctx);
 #ifdef MIQOS_PROBE
     ENTRY(base, ggml_backend_tensor_get);
+#endif
+#if defined(MIQOS_PROBE) || defined(MIQOS_HOLDOUT)
     ENTRY(llama, llama_get_memory);
     ENTRY(llama, llama_memory_clear);
 #endif
