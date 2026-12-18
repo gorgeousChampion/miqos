@@ -14,7 +14,10 @@ diversified candidates and bounded calibration by expected reuse.
 6C.4 completed [held-out validation](docs/benchmarks/015-heldout.md).
 6C.5 verified [targeted corrections](docs/benchmarks/016-reliability.md)
 and cross-process GPU record reuse. GPU ranking under fluctuating power
-and request-level cost recovery remain unproven. Stop before 6D.
+and request-level cost recovery remain unproven. 6D.1 adds opt-in
+KV-cache precision and context planning. The bounded 4K runs established
+cache savings and exposed a Q4-key quality failure. Larger contexts still
+need approved long-context models and runtime evidence.
 
 ## Repository audit, 16 December 2026
 
@@ -84,6 +87,7 @@ for the selection rules, safety boundaries and resource targets.
 | 6C.3 Workload-aware correction and adaptive calibration | Implemented and development tested | [Stage costs and trial policy](docs/optimizer.md), [014](docs/benchmarks/014-adaptive.md). Benchmark 013 is now development data |
 | 6C.4 Independent evaluation | Completed, targets missed | [015](docs/benchmarks/015-heldout.md) covers cold regret, resident comparisons, capped placement and calibration cost on fresh prompts |
 | 6C.5 Optimizer reliability and calibration economics | Implemented and smoke tested | [016](docs/benchmarks/016-reliability.md) covers history gates, incumbent protection, calibration admission and standalone suites |
+| 6D.1 KV-cache compression and long-context planning | Implemented for verified dense cache profiles with explicit consent and bounded prompt files | [Capability matrix](docs/kv-cache.md) and [017](docs/benchmarks/017-kv.md) record 25 sealed observations, exact cache accounting, quality failures and 4K CUDA execution. 8K through 128K planning is synthetic. TurboQuant remains outside the pinned adapter |
 | 7. GUI and release | Provide a simple task-first interface, package separately from engines and models, document installation and licensing | Clean Windows 11 install and removal, end-to-end smoke tests, startup, idle CPU/RAM, unloaded VRAM and package size |
 
 Across steps 2–6, add vendor-specific probes only where they resolve an

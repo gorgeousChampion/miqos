@@ -4,7 +4,8 @@ Choose a local GGUF, a task, a prompt and limits you are willing to give
 Miqos. The example assumes the [verified packages](execution.md) under
 `build/` and a Release executable under `build/m6c5/Release/`. Substitute
 your own model and caps. Omit the GPU cap for CPU only. Installed memory
-never grants permission to use it.
+never grants permission to use it. See [cache consent and context capacity](kv-cache.md)
+for `--kv`, `--capacity` and long prompt files.
 
 ```powershell
 ./build/m6c5/Release/miqos.exe run --task math --ram-mib 8192 --gpu-mib 7000 --prompt "What is 12 times 13?" $model
@@ -144,7 +145,8 @@ worker does not use SMT siblings as additional physical cores.
   measurements independently. Worker load and prompt are nested in
   supervisor first time. Init is supervisor first minus worker first,
   including stream delay. Total already includes worker cleanup.
-- Technique risk retains the 5% advanced penalty. Nonstandard batch/flash
+- Experimental cache choices carry a 5% cost penalty plus a small
+  adjustment for more aggressive compression. Nonstandard batch/flash
   and affinity proposals add 1% and 2% respectively. Driver behavior,
   actual memory channels, PCIe traffic, OS cache and concurrent loads
   remain uncertain. The coefficients are unvalidated outside development.

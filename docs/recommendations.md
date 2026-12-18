@@ -29,7 +29,8 @@ Local files cost zero additional download bytes. It does not scan folders.
 | `--priority balanced\|quality\|speed` | Ranking preference. Balanced is the default. |
 | `--min-bits N` | Minimum nominal precision of every stored weight encoding. No floor by default. This cannot guarantee task accuracy. |
 | `--require-gpu` | Exclude CPU-only placements. |
-| `--advanced` | Also consider eligible quantized cache methods. |
+| `--advanced` | Consider the legacy Q8-key, FP16-value profiles when eligible. |
+| `--kv auto` or `--kv PAIR` | Allow experimental cache selection or require a pair. See [cache support](kv-cache.md). Offline planning does not attest an installed CUDA package. |
 | `--validated-only` | Reject all experimental profiles. No validated entries ship yet. |
 | `--details` | Show alternatives, excluded candidates, exact byte accounting, build, adapter, cache and placement. |
 
@@ -99,17 +100,12 @@ minimum. Each cache and placement is evaluated at those lengths.
   the number of initial blocks whose experts stay on the CPU. All expert
   weights remain resident. Active experts affect workspace. No SSD streaming
   or cross-GPU split is assumed.
-- **Cache** uses the declared or derived key and value widths, KV heads
-  and layers. Pad each conversation up to 256 tokens, then multiply by
-  sequence count. Each FP16 element uses two bytes. A quantized row needs
-  whole 32-element blocks of 34 bytes for Q8_0 or 18 bytes for Q4_0.
-  Compare host-only cache with cache following the blocks. Advanced CPU
-  mode adds Q8_0 keys with FP16 values. The same key-only option is
-  available on the Qwen2 Vulkan profile. Quantized GPU keys and values
-  require separate build, architecture, cache and adapter evidence for
-  Flash Attention. The basic probe cannot supply this. See the
-  [cache and placement options](https://github.com/ggml-org/llama.cpp/blob/master/tools/cli/README.md)
-  and [quantized value checks](https://github.com/ggml-org/llama.cpp/blob/master/src/llama-context.cpp).
+- **Cache** uses K and V head widths, KV heads, layers and padded context
+  per sequence. Include block scales and backend rotation storage.
+  Compare host-only cache with cache following the offloaded blocks when
+  eligible. See [the derivation and capability matrix](kv-cache.md).
+  Use the estimate-only execution path for installed-package-aware
+  capacity planning and private commit limits.
 - **Working buffers** are planning assumptions for microbatches of at most
   128 tokens. Scratch uses four bytes times microbatch times the sum of
   attention heads times padded tokens, eight embedding widths and three

@@ -330,3 +330,20 @@ This avoids storing full vocabulary logits or scoring diverged prefixes.
 The bucketed divergence loses information. GPU power drift disqualifies
 the descriptive timings from automatic promotion. Preserve each
 observation independently of the optimizer history.
+
+## Bounded UTF-8 prompt input, 6D.1
+
+Accept one local fixed-drive UTF-8 file up to 1 MiB, with an optional
+BOM. Read through a locked handle and validate bytes before dispatch.
+Use the same prompt text for prediction, history identity and delivery.
+Keep contents in the private worker mapping and bound the tokenizer
+buffer to the approved context minus the reply. This avoids the 8 KiB
+ingress limit and a larger worker command line. Revisit only with a
+measured need beyond 1 MiB or an explicitly scoped streaming design.
+
+Release and Debug verified BOM, malformed UTF-8, oversized files,
+token overflow and conflicting sources. The 11,135-byte Qwen smoke
+processed 2,700 input tokens at 4K. Automatic selection kept full GPU
+placement with Q8/Q4 under 6,700 MiB RAM and 5,310 MiB GPU caps.
+See [017](docs/benchmarks/017-kv.md). The formula and backend upgrade
+constraints are in [KV cache and context planning](docs/kv-cache.md).
