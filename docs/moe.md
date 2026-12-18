@@ -1,9 +1,10 @@
 # MoE inspection and heterogeneous placement
 
-Milestone 6D.2A covers offline inspection and experimental planning. Miqos
-refuses MoE and split execution before loading a backend. The existing
-dense worker, verification and cancellation rules still apply. See
-[018](benchmarks/018-moe.md) for synthetic results and the download shortlist.
+Milestone 6D.2A covers offline inspection and experimental planning.
+6D.2B adds opt-in static execution on CPU or one discrete CUDA device
+for compatible single-file models. See [018](benchmarks/018-moe.md) for
+synthetic planning and [019](benchmarks/019-moe-execution.md) for real
+OLMoE validation and quality limits.
 
 ```powershell
 $exe = '.\build\m6d2a\Release\miqos.exe'
@@ -62,6 +63,7 @@ expected dimensions in every block. Unknown tensors fail planning.
 
 | Representative model | Routing and attention | Miqos scope |
 |---|---|---|
+| [OLMoE-1B-7B-0924-Instruct](https://huggingface.co/allenai/OLMoE-1B-7B-0924-Instruct/blob/main/config.json) | 16 blocks, 8 of 64, 16 query and KV heads, full-width Q/K norms | Uniform `olmoe` with declared FFN width. Single-file CPU and CUDA smoke verified for one Q4_K_M conversion |
 | [Mixtral 8x7B](https://huggingface.co/mistralai/Mixtral-8x7B-v0.1/blob/main/config.json) | 32 blocks, 2 of 8 experts, GQA with 32 query and 8 KV heads | Uniform `llama` packed profile. Use declared FFN width if expert width is absent and shapes agree |
 | [Qwen1.5 MoE](https://huggingface.co/Qwen/Qwen1.5-MoE-A2.7B-Chat/blob/main/config.json) | 24 blocks, 4 of 60 plus one shared branch, 16 query and KV heads | `qwen2moe` requires explicit routed and shared widths, shared gate and three projections, Q/K/V biases. Separate license gate |
 | [Qwen3-30B-A3B-Instruct-2507](https://huggingface.co/Qwen/Qwen3-30B-A3B-Instruct-2507/blob/main/config.json) | 48 blocks, 8 of 128, 32 query and 4 KV heads, 128-wide heads | Uniform `qwen3moe` with explicit expert width and Q/K norms. Later checkpoints must pass the same signature |
@@ -92,7 +94,7 @@ verified packages lazily.
 |---|---|---|
 | GPU layers | [Suffix](https://github.com/ggml-org/llama.cpp/blob/b13361/src/llama-model.cpp#L1855-L1879) of blocks plus output via `n_gpu_layers` | CPU or one device with G blocks and output, so G+1 on GPU. Input embeddings on host |
 | `--override-tensor`, `--cpu-moe`, `--n-cpu-moe N` | [Parser](https://github.com/ggml-org/llama.cpp/blob/b13361/common/arg.cpp#L2633-L2654) and [helper](https://github.com/ggml-org/llama.cpp/blob/b13361/common/common.h#L1181-L1198) create regex/CPU buffer overrides for all routed projections or blocks 0 through N−1 | Static placement descriptors for covered packed projections. Shared and router tensors follow block placement. No arbitrary expert slices |
-| `tensor_buft_overrides` | [Null-terminated array](https://github.com/ggml-org/llama.cpp/blob/b13361/common/common.cpp#L1592-L1597) and [first matching regex](https://github.com/ggml-org/llama.cpp/blob/b13361/src/llama-model-loader.cpp#L1285-L1320). CPU placement can select a compatible buffer | `static_placement` produces anchored, fixed patterns for the overlapping GPU blocks. Future worker must check override limits, own the strings and sentinel, bind verified handles and verify actual buffers |
+| `tensor_buft_overrides` | [Null-terminated array](https://github.com/ggml-org/llama.cpp/blob/b13361/common/common.cpp#L1592-L1597) and [first matching regex](https://github.com/ggml-org/llama.cpp/blob/b13361/src/llama-model-loader.cpp#L1285-L1320). CPU placement can select a compatible buffer | `static_placement` produces anchored, fixed patterns for the overlapping GPU blocks. The worker checks override limits, owns strings and sentinel, binds verified handles and checks actual weight buffers |
 | `main_gpu`, `split_mode`, `tensor_split` | [Modes](https://github.com/ggml-org/llama.cpp/blob/b13361/include/llama.h#L202-L224) include single GPU, layer, row and tensor splits. Relative device proportions cannot select individual packed experts | Single-device scenario only, no pooling GPUs |
 | Mapping, locking, lazy loading | Load modes expose mmap, mlock, combined and direct I/O choices. Exports cannot establish permission or physical residency | Copy scenario follows the existing worker with load mode NONE, lazy OFF and CUDA `no_host`. Mapping comparison only. No locking, fault-driven fit or lazy weight credit |
 | Split files | Separate model-load entry point for split lists | No worker binding. The existing worker locks one file |
@@ -103,8 +105,9 @@ For an all-MoE inventory the CLI also considers a discrete NVIDIA adapter
 with PCI identity and system CUDA driver file. This is preliminary evidence.
 CUDA MoE uses FP16 cache only. CPU Q8_0/F16 is an opt-in planning scenario.
 Vulkan compressed pairs require matching feature evidence where applicable.
-Dense Qwen calibration cannot certify MoE. No verified MoE execution,
-quantized cache quality or multi-device throughput is claimed.
+The explicit execution adapter requires FP16 KV for MoE. CPU, CUDA
+partial offload and static expert prefixes have real OLMoE evidence.
+Other models and quality parity require separate validation.
 
 ## Placement and memory equations
 
@@ -177,7 +180,8 @@ for a batch of n tokens.
   [Pinned graph code](https://github.com/ggml-org/llama.cpp/blob/b13361/src/llama-graph.cpp#L3120-L3123)
   motivates a host attention scenario. Exact transfers remain unknown.
 
-These constants are ranking assumptions, without measured MoE timings.
+These constants are ranking assumptions. The OLMoE smoke timings in
+[019](benchmarks/019-moe-execution.md) cover one model and prompt.
 Routing distributions, kernel fusion, transfers of indices/logits, thermal
 limits, overlap and paging can invalidate the forecast. No precise token
 rate or usable long-context claim follows from a successful estimate.

@@ -46,11 +46,43 @@ the prompt and requested reply. Execution accepts one local GGUF on a fixed
 drive and one sequence. It uses raw prompts, greedy decoding and a maximum
 of 2,048 output tokens. Provide either `--prompt` text or `--prompt-file`
 with local UTF-8 text up to 1 MiB. The tokenizer rejects a prompt that
-leaves insufficient room for the reply. The adapter currently excludes multipart files,
-integrated GPU plans and MoE. Automatic Flash Attention trials are
+leaves insufficient room for the reply. The adapter currently excludes multipart files
+and integrated GPU plans. MoE requires the explicit static mode below.
+Automatic Flash Attention trials are
 limited to full CUDA offload with standard FP16 device KV. The
 `--task completion` entry is reserved for the approved Stories fixture
 identified by SHA-256. It leaves the regular model license policy in force.
+
+## Controlled static MoE
+
+Use `--moe-static --backend cpu|cuda` with an explicit RAM cap. CUDA
+also needs a positive GPU cap. It uses the pinned package location
+by default. Optional `--gpu-blocks G` fixes the number of transformer
+blocks on GPU, with the output added separately. `--cpu-expert-blocks N`
+keeps routed projections from blocks 0 through N minus 1 on CPU.
+Include the entirely CPU blocks when counting N. Without exact flags
+the static planner searches eligible placements under the caps.
+Only FP16 KV, a single local GGUF with separate output weights and one
+sequence are supported. Auto tuning, persistent history, Vulkan MoE,
+individual-expert placement and dynamic expert caching are outside this path.
+
+```powershell
+$model = '.\build\m6d2b\OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf'
+.\build\m6d2b\Release\miqos.exe run --moe-static --backend cuda --gpu-blocks 16 --cpu-expert-blocks 8 --ram-mib 7168 --gpu-mib 3500 --context 512 --tokens 24 --prompt "The first prime number is" --details $model
+```
+
+In the first prompt graph, the pinned callback inspects persistent
+weight-buffer handles. Every tensor must match its name, encoding,
+byte extent and expected buffer type. The worker withholds generated
+tokens until this check passes and reports counts by role and device.
+The locked model handle and verified DLLs follow the normal job and
+live-budget checks. With no exact placement flags, one lower-offload
+retry is available after a verified pre-load GPU budget reduction.
+The retry keeps backend, adapter, context and cache precision. Exact
+placement failures, crashes and runtime cancellations stop the request.
+
+See [019](benchmarks/019-moe-execution.md) for actual allocation,
+throughput, retrieval failures and standalone benchmark commands.
 
 ## Worker and resource checks
 

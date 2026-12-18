@@ -49,7 +49,7 @@ See [the measurements](benchmarks/007-planning.md) for process costs.
    It rejects unsupported reader notes, missing fields, inconsistent shapes,
    unknown block tensors, incomplete expert groups and unsupported layouts.
    Placement covers conventional Llama and Qwen2/3 dense layouts, plus
-   uniform Llama, Qwen2 MoE with a shared branch and Qwen3 MoE. Limits
+   uniform Llama, OLMoE, Qwen2 MoE with a shared branch and Qwen3 MoE. Limits
    include 256 blocks, 65,536 embedding width, 1,024 heads, 1,024 elements
    per head, 1,048,576 feed-forward width and 1,024 experts. See the
    [MoE planning profile](moe.md) for required shapes and exclusions.
@@ -80,7 +80,7 @@ See [the measurements](benchmarks/007-planning.md) for process costs.
    Shader dispatch, allocation limits and specific kernels remain untested.
    For MoE-only inventories, a discrete NVIDIA adapter with PCI identity
    and a CUDA driver file also enables experimental CUDA planning.
-   Neither that screen nor the static overrides authorize MoE execution.
+   Execution requires the separate opt-in [static worker](execution.md#controlled-static-moe).
 5. A candidate must meet the required context, quality floor, thread
    reserve, evidence policy and each applicable [resource budget](memory.md).
    The CPU thread suggestion starts at physical cores. Balanced reserves

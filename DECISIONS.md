@@ -415,3 +415,20 @@ destruction. The OLMoE profile needs full-width Q/K norms and the declared
 FFN width. Synthetic CPU tests and CUDA probes including Qwen2 shared
 branches passed. Revisit if a new ABI adds public introspection, or a
 verified kernel changes graph visibility.
+
+### 6D.2B - Verified placement with quality differences
+
+The 195-weight OLMoE Q4_K_M copy path verified CPU, full CUDA,
+conventional partial offload and static CPU expert overrides. At 2048
+MiB an exact full GPU request failed preflight. The bounded planner
+found executable placements at 2048 and 3500 MiB. Keep exact placement
+failures closed. Retain the existing single pre-load retry for a known
+decrease in GPU allowance when no exact placement was requested.
+
+Only full GPU and the 2048 MiB configuration returned the expected
+retrieval answer. All configurations used identical prompt tokens and
+FP16 KV. Successful buffer verification establishes weight placement
+while quality parity remains unverified. Keep MoE explicit and omit
+automatic tuning and history reuse. Do not retune memory reserves from
+one cold sample. Revisit with matched power, several prompts and per-op
+traces if needed. See docs/benchmarks/019-moe-execution.md.

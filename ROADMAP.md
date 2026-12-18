@@ -18,8 +18,9 @@ and request-level cost recovery remain unproven. 6D.1 adds opt-in
 KV-cache precision and context planning. The bounded 4K runs established
 cache savings and exposed a Q4-key quality failure. Larger contexts still
 need approved long-context models and runtime evidence. 6D.2A adds
-[MoE inspection and heterogeneous planning](docs/moe.md). MoE and
-split-model execution remain outside this milestone.
+[MoE inspection and heterogeneous planning](docs/moe.md). 6D.2B adds
+[controlled static MoE execution](docs/execution.md#controlled-static-moe)
+for compatible single-file models on CPU and CUDA.
 
 ## Repository audit, 16 December 2026
 
@@ -91,6 +92,7 @@ for the selection rules, safety boundaries and resource targets.
 | 6C.5 Optimizer reliability and calibration economics | Implemented and smoke tested | [016](docs/benchmarks/016-reliability.md) covers history gates, incumbent protection, calibration admission and standalone suites |
 | 6D.1 KV-cache compression and long-context planning | Implemented for verified dense cache profiles with explicit consent and bounded prompt files | [Capability matrix](docs/kv-cache.md) and [017](docs/benchmarks/017-kv.md) record 25 sealed observations, exact cache accounting, quality failures and 4K CUDA execution. 8K through 128K planning is synthetic. TurboQuant remains outside the pinned adapter |
 | 6D.2A MoE architecture inspection and heterogeneous memory planning | Implemented for explicit shard groups and uniform packed Llama, Qwen2 MoE and Qwen3 MoE layouts | [018](docs/benchmarks/018-moe.md) covers 27 synthetic capacity scenarios, host overrides, memory and commit constraints, and later model candidates. Real expert allocation, performance and quality remain unverified |
+| 6D.2B Controlled heterogeneous MoE execution | Implemented opt-in static CPU and CUDA placement with tensor verification | [019](docs/benchmarks/019-moe-execution.md) records 7 OLMoE smoke trials including 2048 and 3500 MiB GPU caps. Quality differences block automatic tuning |
 | 7. GUI and release | Provide a simple task-first interface, package separately from engines and models, document installation and licensing | Clean Windows 11 install and removal, end-to-end smoke tests, startup, idle CPU/RAM, unloaded VRAM and package size |
 
 Across steps 2–6, add vendor-specific probes only where they resolve an
