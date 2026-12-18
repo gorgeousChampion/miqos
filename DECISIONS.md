@@ -394,3 +394,24 @@ Charge possible host-KV Q/K/V and attention output transfers in the
 ranking scenario. Revisit with allocation and transfer traces. The
 full-scale fixtures construct only directories, with no weight bytes.
 Both configurations passed all 30 tests.
+
+## 6D.2B - Controlled static execution supersedes the MoE-only execution guard
+
+Keep split execution blocked. Require explicit --moe-static and CPU or CUDA,
+one sequence, an independent output projection and FP16 KV. Exact block
+requests cannot be relaxed. Unconstrained static placement may use the
+existing single pre-load retry after a verified GPU allowance reduction.
+No tuning, history reuse, user regexes or dynamic expert cache.
+
+b13361 exposes no public C weight iterator on a loaded model. Keep the
+verified locked FILE* loader. A custom tensor loader would own file
+transfers and optional tensor semantics. Instead use cb_eval to inspect
+persistent weight buffers on the first graph, before emitting any token.
+Compare every named weight, type, byte count and exact CPU or selected
+GPU buffer type with the inspected manifest. Missing observations, copies
+without originals and ignored overrides cannot establish conformance.
+Keep pattern strings and the sentinel-terminated array alive through model
+destruction. The OLMoE profile needs full-width Q/K norms and the declared
+FFN width. Synthetic CPU tests and CUDA probes including Qwen2 shared
+branches passed. Revisit if a new ABI adds public introspection, or a
+verified kernel changes graph visibility.

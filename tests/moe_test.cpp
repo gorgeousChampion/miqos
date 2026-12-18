@@ -155,7 +155,7 @@ int main(int argc, char** argv) {
     CHECK(c.mapped_commit + c.file_backed_host == c.copy_commit && c.mapped_virtual == qwen.file_bytes);
     const auto forecast = [&](const Plan& p) { return optimization::predict(hw, p, {4096, 12}); };
     CHECK(forecast(split_plan).interval > forecast(full).interval && forecast(full).prompt > 0);
-    CHECK(explain(split_plan, req, true).find("Planning only") != std::string::npos);
+    CHECK(explain(split_plan, req, true).find("Static MoE") != std::string::npos);
     req.validated_only = true;
     CHECK(query().plans.empty());
     req.validated_only = false;

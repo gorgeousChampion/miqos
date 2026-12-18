@@ -35,6 +35,35 @@ ggml_type ggml_precision(Precision type) {
     throw std::runtime_error("Unknown cache precision.");
 }
 
+// Observe the actual, persistent weight buffers used by the first graph.
+// Returning false to the scheduler query avoids per-node synchronization.
+struct PlacementObserver {
+    Api& api;
+    ggml_backend_buffer_type_t cpu, gpu;
+    moe::Audit audit;
+    bool invalid{}, done{};
+
+    static bool inspect(ggml_tensor* node, bool ask, void* data) noexcept {
+        auto& self = *static_cast<PlacementObserver*>(data);
+        if (!ask || self.done || self.invalid) return false;
+        try {
+            for (auto* t : node->src) {
+                if (!t || !t->buffer || self.api.ggml_backend_buffer_get_usage(t->buffer) !=
+                        GGML_BACKEND_BUFFER_USAGE_WEIGHTS) continue;
+                const auto type = self.api.ggml_backend_buffer_get_type(t->buffer);
+                if (!type || (type != self.cpu && type != self.gpu)) {
+                    self.invalid = true;
+                    break;
+                }
+                const auto* label = self.api.ggml_backend_buffer_name(t->buffer);
+                self.audit.observe({t->name, strnlen_s(t->name, sizeof(t->name))}, t,
+                    static_cast<Count>(t->type), self.api.ggml_nbytes(t), type == self.gpu, label ? label : "");
+            }
+        } catch (...) { self.invalid = true; }
+        return false;
+    }
+};
+
 void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FILE* file) {
     const auto& j = c.job;
     auto& s = c.stats;
@@ -50,6 +79,26 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
     // Otherwise GGML pins the CPU portion of the weights in CUDA_Host.
     // WDDM charges that against non-local usage, even at low offload.
     mp.no_host = j.target == Target::cuda;
+    std::optional<PlacementObserver> observer;
+    std::vector<std::string> patterns;
+    std::vector<llama_model_tensor_buft_override> overrides;
+    if (j.moe_plan.count) {
+        require(j.moe_plan.count <= std::size(c.weights) && j.cache == Cache::f16 &&
+                j.target != Target::vulkan && !j.trial && !j.settings.flash,
+                "Unsupported worker MoE configuration.");
+        const auto cpu_type = api.ggml_backend_cpu_buffer_type();
+        const auto gpu_type = device ? api.ggml_backend_dev_buffer_type(device) : nullptr;
+        require(cpu_type && (!device || (gpu_type && gpu_type != cpu_type)), "Unknown backend buffer types.");
+        observer.emplace(PlacementObserver{api, cpu_type, gpu_type,
+            moe::Audit({c.weights, j.moe_plan.count}, j.moe_plan, j.layers, j.offload, s.placement)});
+        patterns = expert_patterns(j.layers + 1 - j.offload, j.moe_plan.cpu_prefix);
+        require(patterns.size() + 1 <= api.llama_max_tensor_buft_overrides(), "Too many tensor overrides.");
+        // Finish owning strings before borrowing c_str(). Both containers
+        // outlive the context and model, including all failure exits.
+        for (const auto& pattern : patterns) overrides.push_back({pattern.c_str(), cpu_type});
+        overrides.push_back({nullptr, nullptr});
+        if (!patterns.empty()) mp.tensor_buft_overrides = overrides.data();
+    }
     mp.progress_callback = keep_loading;
     mp.progress_callback_user_data = &c;
     require(!cancelled(c), "Cancelled before loading.");
@@ -99,6 +148,12 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
     cp.n_ubatch = j.settings.micro;
     cp.n_outputs_max = cp.n_outputs_max_per_seq = 1;
     cp.n_threads = cp.n_threads_batch = static_cast<int>(j.threads);
+    cp.moe_cache_size = 0;
+    cp.moe_cache_cpu_share = 0;
+    if (observer) {
+        cp.cb_eval = PlacementObserver::inspect;
+        cp.cb_eval_user_data = &*observer;
+    }
     cp.offload_kqv = j.gpu_cache;
     cp.op_offload = false;
     cp.flash_attn_type = j.settings.flash ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED;
@@ -148,6 +203,12 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
         require(api.llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0,
                 "Decode failed, cancelled or out of cache space.");
         api.llama_synchronize(ctx);
+        if (observer && !observer->done) {
+            require(!observer->invalid && observer->audit.complete() &&
+                    s.placement.gpu_blocks == (j.offload ? j.offload - 1 : 0),
+                    "Missing, unexpected or misplaced MoE weight. Refusing generation.");
+            observer->done = true;
+        }
     };
     const auto complete = [&](Clock::time_point request_start) {
         position = 0;

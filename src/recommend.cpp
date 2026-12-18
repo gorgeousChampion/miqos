@@ -93,6 +93,11 @@ struct Search {
     struct Pressure { bool host{}, gpu{}; };
     bool feasible(Plan& p, const GpuInfo* gpu, std::string& reason, Pressure* pressure = nullptr) {
         ++report.evaluated;
+        if ((request.exact_gpu_blocks && *request.exact_gpu_blocks != p.key.gpu_layers) ||
+            (request.exact_cpu_expert_blocks && (!p.moe || *request.exact_cpu_expert_blocks != p.key.cpu_expert_layers))) {
+            reason = "Requested static placement unavailable or outside resource limits.";
+            return false;
+        }
         if (p.key.gpu_layers > request.max_gpu_blocks) {
             reason = "Placement exceeds the GPU block limit.";
             return false;

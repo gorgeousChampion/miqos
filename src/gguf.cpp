@@ -277,7 +277,7 @@ void decode_metadata(Inspection& info, const Fields& fields, U64 tensors) {
     }
     const auto& arch = info.architecture;
     bool compatible = arch == "llama" || arch == "qwen2" || arch == "qwen3" ||
-                      arch == "qwen2moe" || arch == "qwen3moe";
+                      arch == "qwen2moe" || arch == "qwen3moe" || arch == "olmoe";
     if (!compatible) info.notes.emplace_back("Unsupported architecture for KV estimates");
     if (info.artifact_type && *info.artifact_type != "model") {
         compatible = false;

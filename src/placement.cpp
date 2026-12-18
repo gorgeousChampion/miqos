@@ -67,6 +67,15 @@ std::optional<MemoryRequest> Footprint::allocation(std::optional<Bytes> luid) co
     }
 }
 
+std::vector<std::string> expert_patterns(Count first, Count end) {
+    std::vector<std::string> patterns;
+    if (end > 256) return patterns;
+    for (Count i = first; i < end; ++i)
+        patterns.push_back("^blk\\." + std::to_string(i) +
+            R"(\.ffn_(up|down|gate)_exps\.weight$)");
+    return patterns;
+}
+
 std::optional<StaticPlacement> static_placement(const Plan& p) {
     const auto& k = p.key;
     if (!p.moe || !p.routing || k.build != "b13361" || p.target == Target::external ||
@@ -79,9 +88,7 @@ std::optional<StaticPlacement> static_placement(const Plan& p) {
                          p.target == Target::cuda, {}};
     // Only the overlap with GPU blocks needs a CPU override. Keep router
     // and shared branch on the block's device.
-    for (Count i = k.layers - k.gpu_layers; i < k.cpu_expert_layers; ++i)
-        spec.cpu_patterns.push_back("^blk\\." + std::to_string(i) +
-            R"(\.ffn_(up|down|gate)_exps\.weight$)");
+    spec.cpu_patterns = expert_patterns(k.layers - k.gpu_layers, k.cpu_expert_layers);
     return spec;
 }
 
@@ -125,7 +132,8 @@ Layout analyze(const Model& model, const Request& request) {
     const auto& m = model.info;
     Layout l;
     if (m.split && m.split->count > 1) throw Missing{"A single shard cannot establish whole-model costs."};
-    if (m.architecture != "llama" && m.architecture != "qwen2" &&
+    const bool olmoe = m.architecture == "olmoe";
+    if (!olmoe && m.architecture != "llama" && m.architecture != "qwen2" &&
         m.architecture != "qwen3" && m.architecture != "qwen3moe" && m.architecture != "qwen2moe")
         throw Missing{"No placement model for this architecture.", Support::unsupported};
     if (m.artifact_type && *m.artifact_type != "model") {
@@ -161,12 +169,15 @@ Layout analyze(const Model& model, const Request& request) {
         l.key_width > 1024 || l.value_width > 1024) throw Missing{"Unsupported attention geometry."};
     l.moe = m.experts.has_value();
     const bool shared = m.architecture == "qwen2moe";
+    if (olmoe && (!l.moe || l.kv_heads != l.heads || l.key_width * l.heads != l.width ||
+                  l.value_width != l.key_width))
+        throw Missing{"Unsupported OLMoE attention geometry."};
     if ((!l.moe && (m.inventory || m.expert_feed_forward || m.shared_width)) ||
         m.leading_dense.value_or(0) || m.expert_groups.value_or(0) || m.groups_used.value_or(0) ||
         (shared && (!m.shared_width.value_or(0) || *m.shared_width > 1048576 ||
                     m.shared_experts.value_or(1) != 1)) ||
         (!shared && (m.shared_experts.value_or(0) || m.shared_width.value_or(0))) ||
-        (l.moe && !shared && m.architecture != "llama" && m.architecture != "qwen3moe"))
+        (l.moe && !shared && !olmoe && m.architecture != "llama" && m.architecture != "qwen3moe"))
         throw Missing{"Unsupported expert layout.", Support::unsupported};
     l.active = m.active_experts.value_or(1);
     if (l.moe != m.active_experts.has_value() || (m.architecture.ends_with("moe") && !l.moe) ||
@@ -175,10 +186,10 @@ Layout analyze(const Model& model, const Request& request) {
     }
     l.ffn = *m.feed_forward;
     // Mixtral uses the Llama FFN width. Require all projections to agree.
-    const auto expert_width = m.expert_feed_forward.value_or(m.architecture == "llama" ? l.ffn : 0);
+    const auto expert_width = m.expert_feed_forward.value_or(olmoe || m.architecture == "llama" ? l.ffn : 0);
     if (l.moe) {
         if (!expert_width || expert_width > 1048576 ||
-            (m.architecture == "llama" && expert_width != l.ffn)) throw Missing{"Inconsistent expert width."};
+            ((olmoe || m.architecture == "llama") && expert_width != l.ffn)) throw Missing{"Inconsistent expert width."};
         l.ffn = add(std::max(l.ffn, m.shared_width.value_or(0)), mul(expert_width, l.active));
         l.block_elements.resize(l.layers + 1);
         l.expert_elements.resize(l.layers + 1);
@@ -190,7 +201,7 @@ Layout analyze(const Model& model, const Request& request) {
     if (l.moe) required |= 512;
     if (shared) required |= 32768 | 65536 | 131072 | 262144;
     if (m.architecture == "qwen2" || shared) required |= 1024 | 2048 | 4096;
-    if (m.architecture.starts_with("qwen3")) required |= 8192 | 16384;
+    if (olmoe || m.architecture.starts_with("qwen3")) required |= 8192 | 16384;
     Bytes total = 0;
     l.bits = 32;
     for (const auto& t : m.tensors) {
@@ -251,8 +262,8 @@ Layout analyze(const Model& model, const Request& request) {
             else if (name == "attn_q.bias") mark(1024, l.key_width * l.heads);
             else if (name == "attn_k.bias") mark(2048, l.key_width * l.kv_heads);
             else if (name == "attn_v.bias") mark(4096, l.value_width * l.kv_heads);
-            else if (name == "attn_q_norm.weight") mark(8192, l.key_width);
-            else if (name == "attn_k_norm.weight") mark(16384, l.key_width);
+            else if (name == "attn_q_norm.weight") mark(8192, olmoe ? l.width : l.key_width);
+            else if (name == "attn_k_norm.weight") mark(16384, olmoe ? l.width : l.key_width);
             else if (name == "ffn_gate_inp_shexp.weight") mark(32768, l.width);
             else if (name == "ffn_gate_shexp.weight") mark(65536, l.width, sw);
             else if (name == "ffn_up_shexp.weight") mark(131072, l.width, sw);

@@ -48,6 +48,19 @@ if(BUILD_TESTING)
     set(MIQOS_STORIES "" CACHE FILEPATH "Local pinned Stories GGUF for CPU integration tests")
     if(MIQOS_LLAMA AND EXISTS "${MIQOS_LLAMA_DIR}/sdk")
         target_compile_definitions(execution_test PRIVATE MIQOS_TEST_HISTORY)
+        if(Python3_Interpreter_FOUND)
+            foreach(family olmoe llama qwen2moe qwen3moe)
+                set(fixture "synthetic-${family}-$<CONFIG>.gguf")
+                add_test(NAME moe.fixture.${family} COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/moe_fixture.py" "${fixture}" ${family})
+                set_tests_properties(moe.fixture.${family} PROPERTIES FIXTURES_SETUP tiny_${family})
+                add_test(NAME moe.worker.${family} COMMAND miqos run --moe-static --backend cpu
+                    --engine-dir "${MIQOS_LLAMA_DIR}" --ram-mib 1536 --context 128 --tokens 8
+                    --prompt "Once upon a time" "${fixture}")
+                set_tests_properties(moe.worker.${family} PROPERTIES FIXTURES_REQUIRED tiny_${family}
+                    PASS_REGULAR_EXPRESSION "routed_cpu=6 routed_gpu=0" TIMEOUT 45)
+            endforeach()
+        endif()
         # Compile a separate instrumented executable. Probe options and
         # resident request handling never enter the production binary.
         add_executable(calibration_probe benchmarks/probe.hpp src/main.cpp src/inspect_cli.cpp
@@ -105,7 +118,7 @@ if(BUILD_TESTING)
     set_tests_properties(moe.shards PROPERTIES FIXTURES_REQUIRED moe PASS_REGULAR_EXPRESSION "Shards: 2")
     add_test(NAME moe.plan COMMAND miqos recommend --shards --task chat --ram-mib 2048 --details
         "$<CONFIG>-model-00001-of-00002.gguf" "$<CONFIG>-model-00002-of-00002.gguf")
-    set_tests_properties(moe.plan PROPERTIES FIXTURES_REQUIRED moe PASS_REGULAR_EXPRESSION "Planning only")
+    set_tests_properties(moe.plan PROPERTIES FIXTURES_REQUIRED moe PASS_REGULAR_EXPRESSION "Static MoE")
     add_executable(gguf_test tests/gguf_test.cpp)
     target_link_libraries(gguf_test PRIVATE miqos_core)
     add_executable(gguf_benchmark benchmarks/gguf.cpp)

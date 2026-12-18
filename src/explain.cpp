@@ -38,7 +38,7 @@ std::string explain(const Plan& p, const Request& request, bool technical, bool 
         else out << "Keeping all blocks on the GPU reduces transfers but uses more video memory.";
         out << '\n';
     }
-    if (p.moe) out << "Planning only. Keep routed experts from the first " << k.cpu_expert_layers
+    if (p.moe) out << "Static MoE. Keep routed experts from the first " << k.cpu_expert_layers
                    << " blocks on the CPU. All stored experts count toward memory.\n";
     if (p.routing && p.routing->copy_commit > request.limits.ram.cap_bytes)
         out << "The copy scenario exceeds the current worker private commit cap including graphics backing.\n";

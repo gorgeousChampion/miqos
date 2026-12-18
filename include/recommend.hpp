@@ -29,6 +29,7 @@ struct Request {
     // Supplied by a trusted caller for evidence matching, never by a GGUF.
     std::string machine_revision, workload_revision;
     Count max_gpu_blocks = 256;
+    std::optional<Count> exact_gpu_blocks, exact_cpu_expert_blocks;
     std::optional<Bytes> commit_limit; // execution also covers WDDM backing
     bool auto_cache{}; // explicit consent for experimental compression
     std::optional<Cache> fixed_cache;
@@ -180,6 +181,7 @@ struct Plan {
     double pressure{}; // largest fraction of an authorized pool consumed
 };
 
+[[nodiscard]] std::vector<std::string> expert_patterns(Count first, Count end);
 [[nodiscard]] std::optional<StaticPlacement> static_placement(const Plan& plan);
 [[nodiscard]] bool cuda_driver_present();
 

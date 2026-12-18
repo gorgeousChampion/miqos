@@ -107,6 +107,13 @@ struct Api : Modules {
     explicit Api(const Job& j) : Modules(j) {}
 #define ENTRY(module, fn) decltype(&::fn) fn = symbol<decltype(&::fn)>(module, #fn)
     ENTRY(base, ggml_backend_dev_get_props);
+    ENTRY(base, ggml_backend_cpu_buffer_type);
+    ENTRY(base, ggml_backend_dev_buffer_type);
+    ENTRY(base, ggml_backend_buffer_get_type);
+    ENTRY(base, ggml_backend_buffer_get_usage);
+    ENTRY(base, ggml_backend_buffer_name);
+    ENTRY(base, ggml_nbytes);
+    ENTRY(llama, llama_max_tensor_buft_overrides);
     ENTRY(base, ggml_backend_reg_dev_count);
     ENTRY(base, ggml_backend_reg_dev_get);
     ENTRY(registry, ggml_backend_register);
@@ -252,6 +259,8 @@ struct Guard {
         system.dwLength = sizeof(system);
         if (!K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&p), sizeof(p)) ||
             !GlobalMemoryStatusEx(&system)) return false;
+        s.page_faults = p.PageFaultCount;
+        s.min_available = s.min_available ? std::min<Bytes>(s.min_available, system.ullAvailPhys) : system.ullAvailPhys;
         s.peak_ws = std::max<Bytes>(s.peak_ws, p.PeakWorkingSetSize);
         s.peak_commit = std::max<Bytes>(s.peak_commit, p.PeakPagefileUsage);
         MemoryRequest use{p.WorkingSetSize, 0, 0, channel.job.need.luid};
@@ -269,6 +278,7 @@ struct Guard {
         s.peak_shared = std::max(s.peak_shared, use.non_local_bytes);
         if (decoding) {
             ++s.samples;
+            s.steady_commit += p.PrivateUsage;
             s.steady_ws += p.WorkingSetSize;
             s.steady_local += use.local_bytes;
             s.steady_shared += use.non_local_bytes;
@@ -287,6 +297,7 @@ struct Guard {
         require(measure(true) && !cancelled(channel), "Cancelled or insufficient runtime memory.");
         auto& s = channel.stats;
         if (s.samples) {
+            s.steady_commit /= s.samples;
             s.steady_ws /= s.samples;
             s.steady_local /= s.samples;
             s.steady_shared /= s.samples;

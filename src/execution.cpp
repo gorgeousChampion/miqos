@@ -89,6 +89,19 @@ void report(const Metrics& s, const Job& j) {
         << "\nsteady_samples=" << s.samples << " steady_ws=" << s.steady_ws
         << " steady_local=" << s.steady_local << " steady_shared=" << s.steady_shared
         << "\nunloaded_local=" << s.unloaded_local << " unloaded_shared=" << s.unloaded_shared << '\n';
+    if (j.moe_plan.count) {
+        const auto& e = s.placement;
+        std::cout << "MOE requested_blocks=" << (j.offload ? j.offload - 1 : 0)
+                  << " effective_blocks=" << e.gpu_blocks << " cpu_prefix=" << j.moe_plan.cpu_prefix
+                  << " verified=" << e.verified << " host_buffer=" << e.host_buffer
+                  << " device_buffer=" << (e.device_buffer[0] ? e.device_buffer : "none")
+                  << " host_weights=" << e.host_bytes << " device_weights=" << e.device_bytes
+                  << " steady_commit=" << s.steady_commit << " faults=" << s.page_faults
+                  << " min_available=" << s.min_available << '\n';
+        for (Count i = 0; i < moe::roles; ++i)
+            std::cout << moe::labels[i] << "_cpu=" << e.host[i] << " " << moe::labels[i] << "_gpu=" << e.device[i] << ' ';
+        std::cout << '\n';
+    }
     if (s.gpu_samples) {
         std::cout << "gpu_samples=" << s.gpu_samples;
         if (s.first_temp) std::cout << " start_deciC=" << s.first_temp;
@@ -184,6 +197,9 @@ int supervise(const Launch& j, std::stop_token stop, Bytes* reduced_gpu_cap, Obs
     View view(mapping.get());
     Channel& c = *new (view.data) Channel{};
     c.job = j;
+    check(j.weights.size() == j.moe_plan.count && j.weights.size() <= std::size(c.weights),
+          "Invalid static placement manifest.");
+    std::copy(j.weights.begin(), j.weights.end(), c.weights);
     check(j.prompt.size() <= prompt_limit && j.prompt.find('\0') == std::string::npos, "Invalid prompt bytes.");
     std::copy(j.prompt.begin(), j.prompt.end(), c.prompt);
     HANDLE copy{};
@@ -280,6 +296,9 @@ int supervise(const Launch& j, std::stop_token stop, Bytes* reduced_gpu_cap, Obs
         if (c.error[0]) std::cerr << std::string_view(c.error, strnlen_s(c.error, sizeof(c.error)));
         else if (stopping || cancelled(c)) std::cerr << "Cancelled, timed out or resource pressure.";
         else std::cerr << "Initialization failed, memory exhausted or worker crashed.";
+        if (c.stats.placement.problem[0])
+            std::cerr << "\nUnverified weight: " << std::string_view(c.stats.placement.problem,
+                strnlen_s(c.stats.placement.problem, sizeof(c.stats.placement.problem)));
         if (c.backend_error[0]) std::cerr << "\nBackend diagnostic: "
             << std::string_view(c.backend_error, strnlen_s(c.backend_error, sizeof(c.backend_error)));
         std::cerr << "\nObserved peaks (bytes) WS=" << c.stats.peak_ws << " private=" << c.stats.peak_commit
@@ -360,14 +379,17 @@ void validate(const Plan& p, const planning::Request& r, Count tokens) {
     check(k.build == "b13361" && k.backend == name &&
         (gpu ? (p.target == Target::vulkan || p.target == Target::cuda) : p.target == Target::cpu) &&
         p.status != Support::unknown &&
-        p.status != Support::unsupported && !p.moe && !p.integrated && k.sequences == 1 &&
-        r.sequences == 1 && !k.cpu_expert_layers, "No execution adapter for this plan.");
+        p.status != Support::unsupported && !p.integrated && k.sequences == 1 &&
+        r.sequences == 1 && (p.moe ? static_placement(p).has_value() : !k.cpu_expert_layers), "No execution adapter for this plan.");
     check(k.context >= r.context && k.context <= 1048576 && tokens && tokens < k.context &&
         tokens <= 2048 && k.threads && k.layers && k.layers <= 256 && k.gpu_layers <= k.layers &&
         gpu == (k.gpu_layers > 0) && (!r.require_gpu || gpu) &&
         k.output_on_device == gpu && (gpu || !k.cache_on_device),
         "Invalid context, token count or placement.");
     const auto* pair = profile(k.cache, k.technique);
+    if (p.moe) check(pair && pair->id == Cache::f16 && p.target != Target::vulkan &&
+        (p.architecture == "olmoe" || p.architecture == "llama" || p.architecture == "qwen3moe" ||
+         p.architecture == "qwen2moe"), "Unsupported static MoE adapter or cache.");
 #ifndef MIQOS_PROBE
     check(pair && pair->id != Cache::q4, "Q4_0 key quality check failed.");
 #endif
@@ -426,7 +448,7 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
         check(!o.capacity && o.prompt.empty(), "Provide exactly one prompt source.");
         o.prompt = read_prompt(o.prompt_file);
     }
-    check((o.capacity || !o.prompt.empty()) && o.prompt.size() <= prompt_limit && !o.model.empty() && (!o.engine.empty() || o.automatic),
+    check((o.capacity || !o.prompt.empty()) && o.prompt.size() <= prompt_limit && !o.model.empty() && (!o.engine.empty() || o.automatic || o.static_moe),
           "Provide an engine directory, one model and a prompt.");
     Console console;
     auto abort = [&] { return stop.stop_requested() || InterlockedCompareExchange(&interrupted, 0, 0); };
@@ -457,8 +479,16 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
     auto result = gguf::inspect(path);
     if (auto* error = std::get_if<gguf::Error>(&result)) throw std::runtime_error(error->message);
     Model model{"Local model", std::get<gguf::Inspection>(std::move(result)), {}, 0};
-    if (model.info.inventory || (model.info.split && model.info.split->count > 1))
-        throw std::runtime_error("MoE and split models are planning only. No verified execution adapter.");
+    check(!model.info.split || model.info.split->count == 1, "Split models remain planning only.");
+    check(o.static_moe == model.info.inventory.has_value(),
+          "Use --moe-static only with a single MoE file. Automatic MoE tuning is disabled.");
+    if (o.static_moe) {
+        check(!o.automatic && !o.capacity && o.fixed_backend &&
+              (o.target == Target::cpu || (o.target == Target::cuda && r.require_gpu)) &&
+              std::any_of(model.info.tensors.begin(), model.info.tensors.end(),
+                          [](const auto& t) { return t.name == "output.weight"; }),
+              "Static MoE requires explicit CPU or CUDA, untied output and no tuning.");
+    }
     if (r.task == Task::completion && model.info.file_bytes == 19077344) model.revision = digest(file.get());
 #ifdef MIQOS_PROBE
     const auto plan_start = probe::now();
@@ -468,8 +498,12 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
         return engine.target != Target::cpu && !(engine.target == Target::vulkan && allow_vk) &&
                !(engine.target == Target::cuda && allow_cuda);
     });
-    // No untested GPU cache fallback or expert-placement translation.
+    // No unverified cache or dynamic expert caching for MoE.
     for (auto& engine : registry.backends) {
+        if (o.static_moe) {
+            std::erase_if(engine.techniques, [](const auto& t) { return t.pair != Cache::f16; });
+            continue;
+        }
         engine.tune_batch = true;
         engine.tune_flash = engine.target == Target::cuda;
         if (engine.target == Target::cpu && model.revision == stories_digest)
@@ -534,6 +568,12 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
         j.layers = k.layers;
         j.offload = k.gpu_layers + static_cast<Count>(k.output_on_device);
         j.target = p.target;
+        if (p.moe) {
+            check(o.static_moe && p.target == o.target, "Unexpected MoE target.");
+            j.moe_plan = {static_cast<Count>(model.info.tensors.size()), k.cpu_expert_layers,
+                          p.costs.host_weights, p.costs.device_weights};
+            for (const auto& t : model.info.tensors) j.weights.push_back(moe::weight(t));
+        }
         j.gpu_cache = k.cache_on_device;
         j.telemetry = o.telemetry;
         const auto& format = *profile(k.cache, k.technique);
@@ -561,6 +601,8 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
         return j;
     };
     auto bounded = r;
+    bounded.exact_gpu_blocks = o.gpu_blocks;
+    bounded.exact_cpu_expert_blocks = o.cpu_expert_blocks;
     MEMORYSTATUSEX system{};
     system.dwLength = sizeof(system);
     check(GlobalMemoryStatusEx(&system), "Cannot establish the private commit allowance.");
@@ -581,7 +623,7 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
     const auto& selected = choices.plans.front();
     Bytes reduced{};
     const int exit_code = execute(hw, selected, r, &reduced);
-    if (!exit_code || !reduced || stop.stop_requested()) return exit_code;
+    if (!exit_code || !reduced || stop.stop_requested() || o.gpu_blocks || o.cpu_expert_blocks) return exit_code;
     auto retry = bounded;
     retry.limits.gpu.cap_bytes = std::min(reduced, r.limits.gpu.cap_bytes);
     retry.require_gpu = true;

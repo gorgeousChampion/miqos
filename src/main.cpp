@@ -312,6 +312,7 @@ static void usage() {
                  "      --requests N  Expected identical cold requests including this one (1 to 1000000)\n"
                  "      --force-calibration  Deep only, waive payback check within the time budget\n"
                  "      Instant is the default. Quick and Deep may repeat the prompt locally before answering.\n"
+                 "      --moe-static --backend cpu|cuda [--gpu-blocks N] [--cpu-expert-blocks N] (experimental)\n"
                  "      --engine-dir DIR [--backend cpu|vulkan|cuda] [--tokens N] [planning options]\n"
                  "      Raw completion, one conversation. Task completion is for the verified Stories fixture.\n"
                  "miqos recommend [--shards] [options] <file.gguf> [more files...]\n"
@@ -355,6 +356,7 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
             if (option == L"--advanced") { request.advanced = true; continue; }
             if (option == L"--validated-only") { request.validated_only = true; continue; }
             if (option == L"--require-gpu") { request.require_gpu = true; continue; }
+            if (command.run && option == L"--moe-static" && !run.static_moe) { run.static_moe = true; continue; }
             if (command.run && option == L"--capacity") { run.capacity = true; continue; }
             if (command.run && option == L"--no-history") { run.persist = false; continue; }
             if (command.run && option == L"--force-calibration" && !run.optimization.force_calibration) {
@@ -468,6 +470,14 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
             if (command.run && option == L"--seconds" && count && count <= 3600 && !run.optimization.seconds) {
                 run.optimization.seconds = count; continue;
             }
+            if (command.run && option == L"--gpu-blocks" && !run.gpu_blocks && count <= 256) {
+                run.gpu_blocks = count;
+                continue;
+            }
+            if (command.run && option == L"--cpu-expert-blocks" && !run.cpu_expert_blocks && count <= 256) {
+                run.cpu_expert_blocks = count;
+                continue;
+            }
             if (command.run && option == L"--tokens") { command.execution.tokens = count; continue; }
             if (option == L"--context") { request.context = count; continue; }
             if (option == L"--prefer-context") { request.preferred_context = count; continue; }
@@ -493,12 +503,20 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
         if (run.capacity || mode_set || goal_set || requests_set) return false;
         run.fixed_backend = true;
 #endif
+        if (run.static_moe) {
+            if (!run.fixed_backend || run.target == planning::Target::vulkan || run.capacity ||
+                mode_set || goal_set || requests_set || !run.history.empty() || run.optimization.seconds ||
+                run.optimization.force_calibration || request.auto_cache || request.advanced ||
+                (request.fixed_cache && request.fixed_cache != planning::Cache::f16)) return false;
+            run.automatic = false;
+            if (run.target == planning::Target::cuda) request.require_gpu = true;
+        } else if (run.gpu_blocks || run.cpu_expert_blocks) return false;
         if (!goal_set && request.priority == planning::Priority::speed) run.optimization.goal = opt::Goal::generation;
         if (run.optimization.goal == opt::Goal::responsive) {
             if (policy.responsiveness == miqos::Responsiveness::throughput) return false;
             policy.responsiveness = miqos::Responsiveness::responsive;
         }
-        return command.files.size() == 1 && (run.automatic || !run.engine.empty()) &&
+        return command.files.size() == 1 && (run.automatic || run.static_moe || !run.engine.empty()) &&
             (run.capacity || !run.prompt.empty() || !run.prompt_file.empty()) && run.tokens && run.tokens <= 2048 && (run.persist || run.history.empty()) &&
             (!run.optimization.seconds || run.optimization.mode != opt::Mode::instant) &&
             (run.optimization.requests == 1 || run.persist) &&

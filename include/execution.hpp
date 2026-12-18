@@ -14,6 +14,8 @@ struct Options {
     optimization::Options optimization;
     std::filesystem::path history;
     bool persist = true;
+    bool static_moe{};
+    std::optional<planning::Count> gpu_blocks, cpu_expert_blocks;
 };
 
 // The command owns the console. No engine is loaded in this process.

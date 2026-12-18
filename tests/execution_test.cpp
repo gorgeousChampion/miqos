@@ -38,6 +38,61 @@ int simulated_worker(const wchar_t* number) {
     return 0;
 }
 
+void placement_audit() {
+    auto hw = machine();
+    auto proof = add_gpu(hw);
+    proof.target = Target::cuda;
+    auto m = model(true);
+    auto r = request();
+    r.require_gpu = true;
+    r.exact_gpu_blocks = 3;
+    r.exact_cpu_expert_blocks = 2;
+    const auto plans = [&] { return recommend(hw, {&m, 1}, r, default_registry(), {&proof, 1}); };
+    auto result = plans();
+    CHECK(result.plans.size() == 1);
+    const auto& p = result.plans.front();
+    validate(p, r, 16);
+    const auto spec = static_placement(p);
+    CHECK(spec && spec->cpu_patterns.size() == 1 && spec->n_gpu_layers == 4);
+    std::vector<moe::Weight> expected;
+    for (const auto& t : m.info.tensors) expected.push_back(moe::weight(t));
+    const moe::Manifest manifest{static_cast<Count>(expected.size()), 2,
+                                 p.costs.host_weights, p.costs.device_weights};
+    for (int fault = 0; fault < 6; ++fault) {
+        moe::Evidence e{};
+        auto plan = manifest;
+        if (fault == 5) plan.host++;
+        moe::Audit audit(expected, plan, 4, 4, e);
+        for (const auto& w : expected) {
+            const std::string_view n(w.name);
+            const bool override = n.starts_with("blk.1.") && n.ends_with("_exps.weight");
+            const bool gpu = !n.starts_with("blk.0.") && n != "token_embd.weight" && (!override || fault == 1);
+            if (fault == 2 && override) continue;
+            audit.observe(n, &w, w.type, w.bytes + (fault == 3 && override), gpu, gpu ? "CUDA0" : "CPU");
+            if (fault == 4 && override) audit.observe(n, &e, w.type, w.bytes, gpu, "CPU");
+        }
+        CHECK(audit.complete() == (fault == 0));
+        if (!fault) CHECK(e.gpu_blocks == 3 && e.host[moe::routed] == 6 && e.device[moe::routed] == 6);
+    }
+    auto unsupported = p;
+    unsupported.target = Target::vulkan;
+    unsupported.key.backend = "llama.cpp Vulkan";
+    bool rejected = false;
+    try { validate(unsupported, r, 16); } catch (const std::runtime_error&) { rejected = true; }
+    CHECK(rejected);
+    r.exact_cpu_expert_blocks = 0;
+    CHECK(plans().plans.empty());
+    r.exact_cpu_expert_blocks = 2;
+    r.limits.gpu.cap_bytes = mib;
+    CHECK(plans().plans.empty());
+    r = request();
+    r.require_gpu = true;
+    r.max_gpu_blocks = 2;
+    CHECK(plans().plans.front().key.gpu_layers <= 2);
+    m.info.active_experts = 0;
+    CHECK(plans().plans.empty());
+}
+
 void policy() {
     const auto h = machine();
     const auto m = model();
@@ -213,6 +268,7 @@ int wmain(int argc, wchar_t** argv) {
     try {
         if (argc == 3 && std::wstring_view(argv[1]) == L"--worker") return simulated_worker(argv[2]);
         policy();
+        placement_audit();
         identity();
         isolation(argv[0]);
         return 0;

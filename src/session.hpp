@@ -1,6 +1,7 @@
 #pragma once
 
 #include "execution.hpp"
+#include "moe_audit.hpp"
 #define NOMINMAX
 #include <windows.h>
 #include <memory>
@@ -42,6 +43,7 @@ struct Job {
     Target target = Target::cpu;
     bool gpu_cache{}, telemetry{};
     Cache cache = Cache::f16;
+    moe::Manifest moe_plan{};
     wchar_t directory[2048]{};
 };
 
@@ -49,6 +51,7 @@ struct Job {
 inline constexpr Count prompt_limit = 1u << 20;
 struct Launch : Job {
     std::string prompt;
+    std::vector<moe::Weight> weights;
 };
 
 struct Metrics {
@@ -56,6 +59,9 @@ struct Metrics {
     double early_ms{}, late_ms{};
     Count window{}, context_allocated{};
     Count input{}, output{}, samples{};
+    moe::Evidence placement{};
+    Bytes steady_commit{}, min_available{};
+    Count page_faults{};
     Bytes peak_ws{}, peak_commit{}, peak_local{}, peak_shared{};
     Bytes steady_ws{}, steady_local{}, steady_shared{};
     Bytes unloaded_local{}, unloaded_shared{};
@@ -70,6 +76,7 @@ struct Channel {
     probe::Trace trace;
 #endif
     Job job;
+    moe::Weight weights[256 * 18 + 3]{};
     char prompt[prompt_limit + 1]{};
     volatile LONG cancel{}, written{};
     volatile LONG flash_confirmed{}, cache_confirmed{};
