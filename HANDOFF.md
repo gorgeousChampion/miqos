@@ -12,3 +12,7 @@ Release built. GGUF and MoE synthetic tests 6/6 passed. Next static placement, t
 Added shared branch profile, static CPU override descriptions, resident/active costs and ranking heuristics. Next build and exercise synthetic placements.
 Corrected GpuKind namespace from first placement build. Zero-cap hardware snapshot recorded in build/m6d2a/host-live.txt. Next rerun Release.
 Release planning, optimizer and MoE tests passed 10/10. Next large synthetic feasibility, split end-to-end and full Debug/Release runs.
+Added payload-free full-scale synthetic directories and end-to-end shard planning tests. Next verify scenario outputs and builds.
+Full-scale synthetic probes and shard CLI passed 4/4. Added host KV transfer term, worker commit warning, stricter regression checks. Next full builds and CTest.
+Release 30/30 passed. Debug built without warnings. Both ggml-base.dll files export ggml_backend_cpu_buffer_type. Next Debug CTest and docs.
+Debug 30/30 passed including synthetic full-scale 27 scenarios and shard CLI. Next finalize docs and evidence.

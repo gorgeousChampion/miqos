@@ -56,6 +56,9 @@ int main(int argc, char** argv) {
     auto bad = mixed;
     bad[bad.find("7.weight")] = '8';
     CHECK(std::holds_alternative<gguf::Error>(parse(bad)));
+    const auto single = std::get<gguf::Inspection>(parse(pad(header(1, 1) + arch() +
+        tensor("blk.0.ffn_gate.0.weight", 0, {8, 8}, 0)) + std::string(256, 'x')));
+    CHECK(single.inventory && single.inventory->blocks.at(0).individual == 256 && !single.experts);
     const auto prefix = header(1, 2) + arch() + field("llama.expert_count", 4, u32(4));
     const auto name = "blk.0.ffn_down_exps.weight";
     CHECK(std::holds_alternative<gguf::Error>(parse(pad(prefix + tensor(name, 0, {8, 8, 3}, 0)) +
@@ -83,6 +86,22 @@ int main(int argc, char** argv) {
     CHECK(combined.shard_data_offsets.size() == 2 && combined.tensors.back().shard == 1);
     CHECK(combined.inventory->blocks.at(0).packed == 2048 && combined.weight_bytes == 2048);
     CHECK(combined.file_bytes == combined.data_offset + combined.weight_bytes && combined.stored_elements == 512);
+    // Valid metadata-only first shard and a split-only continuation.
+    const auto whole = planning_fixture::file(true);
+    const auto directory_at = whole.find(text("token_embd.weight"));
+    const auto entries = static_cast<U32>(packed.tensors.size());
+    const auto root = std::string(argv[1]) + "-model-0000";
+    const std::vector<std::filesystem::path> group{root + "1-of-00002.gguf", root + "2-of-00002.gguf"};
+    write(group[0], header(0, 19) + whole.substr(24, directory_at - 24) + split(0, entries));
+    const auto& last = packed.tensors.back();
+    const auto final_entry = tensor(last.name, last.type_id, {256, 512, 4}, last.offset);
+    const auto directory_end = whole.find(final_entry) + final_entry.size();
+    write(group[1], pad(header(entries, 3) + split(1, entries) +
+        whole.substr(directory_at, directory_end - directory_at)) + whole.substr(packed.data_offset));
+    const auto joined = std::get<gguf::Inspection>(gguf::inspect_shards(group));
+    CHECK(joined.weight_bytes == packed.weight_bytes && joined.notes.empty() && !joined.split);
+    CHECK(joined.fp16_kv_bytes_per_token == packed.fp16_kv_bytes_per_token);
+
     using namespace planning;
     auto hw = planning_fixture::machine();
     auto req = planning_fixture::request();
@@ -95,16 +114,22 @@ int main(int argc, char** argv) {
     CHECK(qwen.inventory->blocks.at(1).shared == 3 * 256 * 144 + 1024);
     Model model{"synthetic", qwen, "test"};
     const auto query = [&] { return recommend(hw, {&model, 1}, req, registry, devices); };
-    Plan cpu, full, split_plan, partial;
+    Plan cpu, full, split_plan, partial, host_kv;
     const auto report = recommend(hw, {&model, 1}, req, registry, devices, [&](const Plan& p) {
         const auto& k = p.key;
         if (p.target == Target::cpu) cpu = p;
-        if (p.target != Target::cuda || !k.cache_on_device) return;
+        if (p.target != Target::cuda) return;
+        if (!k.cache_on_device) {
+            if (k.gpu_layers == 4 && !k.cpu_expert_layers) host_kv = p;
+            return;
+        }
         if (k.gpu_layers == 4 && !k.cpu_expert_layers) full = p;
         if (k.gpu_layers == 4 && k.cpu_expert_layers == 4) split_plan = p;
         if (k.gpu_layers == 2 && k.cpu_expert_layers == 3) partial = p;
     });
     CHECK(report.plans.size() == 3 && cpu.routing && full.routing && split_plan.routing && partial.routing);
+    CHECK(host_kv.routing && host_kv.routing->transfer_bytes == 1024 + 4 * 4096);
+    CHECK(host_kv.routing->crossings == 9 && full.routing->crossings == 1);
     const auto all_routed = 4 * b.packed;
     CHECK(cpu.costs.host_weights == qwen.weight_bytes && cpu.routing->host_routed == all_routed);
     CHECK(full.costs.device_weights - split_plan.costs.device_weights == all_routed);
@@ -142,6 +167,14 @@ int main(int argc, char** argv) {
     CHECK(query().plans.empty());
     req.require_gpu = false;
     CHECK(query().plans.size() == 1);
+    req.fixed_cache = Cache::q8_f16;
+    const auto compressed = query();
+    CHECK(compressed.plans.size() == 1 && compressed.plans.front().advanced);
+    CHECK(compressed.plans.front().costs.host_cache < cpu.costs.host_cache);
+    req.priority = Priority::quality;
+    CHECK(query().plans.empty());
+    req.fixed_cache.reset();
+    req.priority = Priority::balanced;
     req.limits.ram.cap_bytes = mib;
     CHECK(query().plans.empty());
     req = planning_fixture::request();

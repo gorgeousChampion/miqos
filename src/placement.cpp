@@ -311,9 +311,15 @@ MoeCost routing_cost(const gguf::Inspection& m, const Layout& l, const Plan& p) 
     cost.device_elements = elements.second;
     cost.active_elements = add(elements.first, elements.second);
     // One hidden vector at the host/GPU boundary and a round trip per
-    // split FFN. Excludes route indices, logits and device-specific copies.
+    // split FFN. Host KV may additionally move Q/K/V and attention output.
+    // Excludes route indices, logits and device-specific copies.
     cost.crossings = Count(k.gpu_layers != 0) + 2 * (boundary - first);
     cost.transfer_bytes = mul(mul(4, l.width), cost.crossings);
+    if (!k.cache_on_device && k.gpu_layers) {
+        const auto qkvo = mul(add(l.heads, l.kv_heads), add(l.key_width, l.value_width));
+        cost.transfer_bytes = add(cost.transfer_bytes, mul(mul(4, qkvo), k.gpu_layers));
+        cost.crossings += 2 * k.gpu_layers;
+    }
     cost.mapped_virtual = m.file_bytes;
     cost.pageable_weights = cost.file_backed_host = c.host_weights;
     cost.staging = k.luid ? c.non_local : 0;

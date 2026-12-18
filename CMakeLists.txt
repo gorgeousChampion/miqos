@@ -93,6 +93,9 @@ if(BUILD_TESTING)
     set_tests_properties(planning.no_authorization planning.no_fit planning.invalid PROPERTIES
         FIXTURES_REQUIRED inventory WILL_FAIL TRUE)
 
+    add_executable(moe_capacity tests/moe_capacity.cpp)
+    target_link_libraries(moe_capacity PRIVATE miqos_core)
+    add_test(NAME moe.capacity COMMAND moe_capacity)
     add_executable(moe_test tests/moe_test.cpp)
     target_link_libraries(moe_test PRIVATE miqos_core)
     add_test(NAME moe.synthetic COMMAND moe_test "$<CONFIG>")
@@ -100,6 +103,9 @@ if(BUILD_TESTING)
     add_test(NAME moe.shards COMMAND miqos inspect --shards
         "$<CONFIG>-moe-00001-of-00002.gguf" "$<CONFIG>-moe-00002-of-00002.gguf")
     set_tests_properties(moe.shards PROPERTIES FIXTURES_REQUIRED moe PASS_REGULAR_EXPRESSION "Shards: 2")
+    add_test(NAME moe.plan COMMAND miqos recommend --shards --task chat --ram-mib 2048 --details
+        "$<CONFIG>-model-00001-of-00002.gguf" "$<CONFIG>-model-00002-of-00002.gguf")
+    set_tests_properties(moe.plan PROPERTIES FIXTURES_REQUIRED moe PASS_REGULAR_EXPRESSION "Planning only")
     add_executable(gguf_test tests/gguf_test.cpp)
     target_link_libraries(gguf_test PRIVATE miqos_core)
     add_executable(gguf_benchmark benchmarks/gguf.cpp)

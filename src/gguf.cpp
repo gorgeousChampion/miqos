@@ -400,12 +400,23 @@ void read_tensors(Reader& r, Inspection& info, U64 count) {
 // Classification uses names only. Planning separately requires exact dimensions
 // and a complete architecture-specific set of projections.
 void inventory(Inspection& info) {
-    if (!info.experts && !info.active_experts && !info.shared_experts &&
+    if (!info.experts && !info.active_experts && !info.shared_experts && !info.shared_width &&
+        !info.expert_feed_forward &&
         !info.architecture.ends_with("moe") &&
         std::none_of(info.tensors.begin(), info.tensors.end(), [](const auto& t) {
+            for (std::string_view stem : {".ffn_down.", ".ffn_gate.", ".ffn_up."}) {
+                const auto pos = t.name.find(stem);
+                if (pos == t.name.npos || pos + stem.size() >= t.name.size()) continue;
+                const char first = t.name[pos + stem.size()];
+                if (first >= '0' && first <= '9') return true;
+            }
             return t.name.find("_exp") != t.name.npos || t.name.find("shexp") != t.name.npos ||
                    t.name.find("ffn_gate_inp") != t.name.npos;
         })) return;
+    if (!info.experts || !info.active_experts)
+        info.notes.emplace_back("Incomplete routing metadata. Expert selection is unknown");
+    else if (*info.active_experts > *info.experts)
+        info.notes.emplace_back("Experts per token exceeds expert count");
     auto& totals = info.inventory.emplace();
     for (const auto& t : info.tensors) {
         const auto charge = [&](U64& value) { value = add(value, t.bytes); };
@@ -423,7 +434,7 @@ void inventory(Inspection& info) {
             n.remove_prefix(end - n.data() + 1);
             auto& block = totals.blocks[index];
             if (n.starts_with("attn_")) charge(block.attention);
-            else if (n.starts_with("ffn_gate_inp.") || n.starts_with("exp_probs_b."))
+            else if (n.starts_with("ffn_gate_inp.") || n == "exp_probs_b" || n.starts_with("exp_probs_b."))
                 charge(block.router);
             else if (n.starts_with("ffn_") && n.find("_shexp.") != n.npos) charge(block.shared);
             else if (n.starts_with("ffn_") && n.ends_with("_exps.weight")) {

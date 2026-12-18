@@ -40,6 +40,8 @@ std::string explain(const Plan& p, const Request& request, bool technical, bool 
     }
     if (p.moe) out << "Planning only. Keep routed experts from the first " << k.cpu_expert_layers
                    << " blocks on the CPU. All stored experts count toward memory.\n";
+    if (p.routing && p.routing->copy_commit > request.limits.ram.cap_bytes)
+        out << "The copy scenario exceeds the current worker private commit cap including graphics backing.\n";
     out << "Allow " << k.context << " tokens per conversation, including the reply, for "
         << k.sequences << (k.sequences == 1 ? " conversation." : " simultaneous conversations.")
         << " Use " << k.threads << " CPU threads.\n";
@@ -90,7 +92,7 @@ std::string explain(const Plan& p, const Request& request, bool technical, bool 
                 << p.parameters << ", active element proxy " << r.active_elements << '\n'
                 << "  Resident routed weights " << r.host_routed << " / " << r.device_routed
                 << ", logical active weights per token " << r.host_active << " / " << r.device_active << '\n'
-                << "  Hidden-state transfer proxy " << r.transfer_bytes << " bytes/token over "
+                << "  Activation transfer proxy " << r.transfer_bytes << " bytes/token over "
                 << r.crossings << " crossings. Routing reuse, paging and throughput unknown.\n"
                 << "  Copy scenario host weights " << r.pageable_weights << " (assumed pageable), "
                 << "shared staging " << r.staging << " (potentially pinned). Commit envelope "

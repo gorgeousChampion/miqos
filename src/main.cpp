@@ -535,8 +535,7 @@ static int show_recommendations(const Command& command, const HardwareProfile& h
     const auto budgets = miqos::budget_resources(hardware, command.request.limits);
     if (hardware.gpu.discovery_complete && budgets.ram.allowed_bytes &&
         std::any_of(budgets.options.begin(), budgets.options.end(),
-                    [](const auto& gpu) { return gpu.memory.allowed_bytes > 0; }))
-    {
+                    [](const auto& gpu) { return gpu.memory.allowed_bytes > 0; })) {
         acceleration = planning::probe_vulkan(hardware.gpu);
         if (std::all_of(models.begin(), models.end(), [](const auto& m) { return m.info.experts.has_value(); })
             && planning::cuda_driver_present()) {

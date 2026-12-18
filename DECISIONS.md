@@ -382,3 +382,15 @@ charge inactive experts and split traffic by layer count. Replace MoE
 heuristics only with matched prompt, routing, power and device observations.
 Targeted Release checks passed 10/10 including changing budgets and all
 routed weights on CPU with shared branches on GPU.
+
+### 6D.2A follow-up - Physical fit and job limits
+
+The synthetic 14.3B case fits the sampled physical envelopes at 4K
+but the copy scenario reserves 9557 MiB including graphics backing.
+Keep the generic physical search separate from the optional commit
+filter and warn when the current worker cap would exclude a plan.
+Do not lower that cap check or use expected paging as capacity.
+Charge possible host-KV Q/K/V and attention output transfers in the
+ranking scenario. Revisit with allocation and transfer traces. The
+full-scale fixtures construct only directories, with no weight bytes.
+Both configurations passed all 30 tests.
