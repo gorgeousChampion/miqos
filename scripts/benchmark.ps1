@@ -1,10 +1,14 @@
 # Run from any directory in a regular Windows PowerShell console.
 [CmdletBinding()]
 param(
-    [ValidateSet('cpu','gpu','gpu-small','kv-stories','kv-qwen','kv-long')][string[]]$Suite = @('cpu'),
+    [ValidateSet('cpu','gpu','gpu-small','kv-stories','kv-qwen','kv-long','moe','moe-cpu','moe-restricted','moe-experts')][string[]]$Suite = @('cpu'),
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$')][string]$Run = 'smoke',
     [ValidateRange(1,30)][int]$Rounds = 1,
     [ValidateRange(0,450)][int]$MaxNew = 0,
+    [string]$Model,
+    [ValidateRange(0,1048576)][int]$RamMiB = 0,
+    [ValidateRange(0,1048576)][int]$GpuMiB = 0,
+    [ValidateRange(0,1048576)][int]$RestrictedMiB = 0,
     [switch]$Summary
 )
 $ErrorActionPreference = 'Stop'
@@ -15,6 +19,18 @@ if ($cacheSuites.Count) {
     $runner = Join-Path $PSScriptRoot '..\benchmarks\kv.py'
 }
 $options = @('-B', '-u', $runner, '--run', $Run, '--rounds', $Rounds, '--max-new', $MaxNew)
+$moe = @($Suite | Where-Object { $_ -like 'moe*' })
+if ($moe.Count) {
+    if ($Suite.Count -ne 1) { throw 'Use one MoE suite per run.' }
+    $options[2] = Join-Path $PSScriptRoot '..\benchmarks\moe.py'
+    if (!$Summary) {
+        if (!$Model -or !$RamMiB) { throw 'Provide -Model and explicit -RamMiB.' }
+        $options += @('--model', (Resolve-Path -LiteralPath $Model).Path,
+                      '--ram', $RamMiB, '--gpu', $GpuMiB, '--restricted', $RestrictedMiB)
+    }
+} elseif ($Model -or $RamMiB -or $GpuMiB -or $RestrictedMiB) {
+    throw 'Model and resource options apply only to MoE suites.'
+}
 if ($Summary) { $options += '--summary' }
 & python @options @Suite
 exit $LASTEXITCODE

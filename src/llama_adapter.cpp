@@ -185,7 +185,7 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
     if (verify_settings) require(api.llama_n_threads(ctx) == cp.n_threads && api.llama_n_threads_batch(ctx) == cp.n_threads_batch &&
             api.llama_n_batch(ctx) == cp.n_batch && api.llama_n_ubatch(ctx) == cp.n_ubatch,
             "Backend changed requested batch or thread settings.");
-    require(j.cache == Cache::f16 || InterlockedCompareExchange(&c.cache_confirmed, 0, 0) == 1,
+    require((j.cache == Cache::f16 && !observer) || InterlockedCompareExchange(&c.cache_confirmed, 0, 0) == 1,
             "Backend did not confirm requested K and V formats.");
     require(cp.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_ENABLED || InterlockedCompareExchange(&c.flash_confirmed, 0, 0) == 1,
             "Backend did not confirm Flash Attention.");
