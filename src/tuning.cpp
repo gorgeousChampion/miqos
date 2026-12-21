@@ -302,6 +302,8 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         if (original.moe && &candidate != &list[decision.selected] &&
             (!decision.observed || &candidate != &list.front() ||
              !opt::can_revert_moe(list[decision.selected], candidate, space.tokens))) return false;
+        if (!original.moe && p.target != original.target &&
+            !opt::backend_fallback(list[decision.selected], candidate, r)) return false;
         if (incumbent_init_failure && (o.fixed_backend || !opt::backend_fallback(list.front(), candidate, r)))
             return false;
         return !candidate.failed && p.key.cache == original.key.cache && p.key.context == original.key.context &&
@@ -319,7 +321,7 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         }
         return false;
     };
-    if (!matches(list[selected]) || (decision.observed && (operating_identity(hw) != operating_identity(current)
+    if (incumbent_init_failure || !matches(list[selected]) || (decision.observed && (operating_identity(hw) != operating_identity(current)
         || !still_valid(list[0]) || !still_valid(list[selected])))) {
         const auto it = std::find_if(list.begin(), list.end(), [&](const auto& c) {
             return (!original.moe || &c == &list.front()) &&

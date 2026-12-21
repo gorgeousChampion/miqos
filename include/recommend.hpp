@@ -85,7 +85,6 @@ struct Backend {
     std::optional<Bytes> dependency_download;
     bool tune_batch{}, tune_flash{}, tune_loading{};
     bool research_only{}; // never recommend or execute
-
 };
 
 struct Footprint {

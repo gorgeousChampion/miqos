@@ -504,6 +504,21 @@ void list_engines() {
         std::cout << "\n  Static MoE=" << p.static_moe << " mmap=" << p.mapping
                   << " pageable staging=" << p.pageable << " Flash Attention=" << p.flash;
         for (const auto& b : registry.backends) if (b.target == p.target) {
+            std::cout << "\n  Declared GGUF families";
+            for (const auto& arch : b.architectures)
+                if (p.static_moe || arch.find("moe") == std::string::npos) std::cout << ' ' << arch;
+            std::cout << "\n  Weight types";
+            for (const auto& type : b.encodings) std::cout << ' ' << type;
+            std::cout << "\n  KV profiles (subject to model, device and consent checks)";
+            for (const auto& t : b.techniques) {
+                const auto* format = profile(t.pair);
+                if (!format || (format->flash && !p.flash)) continue;
+                std::cout << " [" << format->label;
+                if (!t.architecture.empty()) std::cout << " on " << t.architecture;
+                std::cout << ']';
+            }
+            if (p.target == Target::cpu) std::cout << " [BF16 on verified Stories]";
+            else std::cout << "\n  Full GPU offload, partial=" << b.partial;
             std::cout << "\n  Estimated overhead MiB host/local/shared "
                       << *b.host_overhead/mib << '/' << *b.device_overhead/mib << '/' << *b.shared_staging/mib;
         }

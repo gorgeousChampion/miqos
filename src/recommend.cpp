@@ -326,7 +326,7 @@ struct Search {
                 (request.require_gpu && !k.luid) || (e.advanced && !request.advanced)) continue;
             found = true;
             const auto subject = engine.id + " / " + e.model;
-            if (!e.quality_reviewed || !observation(k) || !usable(e.status) || e.evidence.empty() || k.build.empty() || k.model_revision.empty() ||
+            if (!e.quality_reviewed || !observation(k) || e.status != Support::validated || e.evidence.empty() || k.build.empty() || k.model_revision.empty() ||
                 e.model.empty() || e.architecture.empty() || e.quantization.empty() ||
                 !e.bits || e.bits < request.min_weight_bits || !e.parameters || !e.license_reviewed ||
                 !e.download || !e.footprint || k.cache.empty() || k.technique.empty() ||
@@ -334,7 +334,7 @@ struct Search {
                 (!e.moe && k.cpu_expert_layers) || (k.luid && !k.gpu_layers) ||
                 (!k.luid && (k.gpu_layers || k.cache_on_device || k.output_on_device)) || engine.dependency.empty() ||
                 (!engine.revision.empty() && engine.revision != k.build)) {
-                reject(subject, "External pack needs matched measurements, quality, license and complete cost evidence.");
+                reject(subject, "External pack needs validation, matched measurements, quality, license and complete cost evidence.");
                 continue;
             }
             const auto& cost = *e.footprint;

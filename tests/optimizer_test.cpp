@@ -224,6 +224,16 @@ void forecasts() {
     auto cuda = pick(Target::cuda), cpu = pick(Target::cpu), other = pick(Target::vulkan);
     CHECK(backend_fallback(cuda, cpu, f.r) && backend_fallback(cuda, other, f.r));
     CHECK(!backend_fallback(cuda, cuda, f.r));
+    f.r.validated_only = true;
+    CHECK(!backend_fallback(cuda, cpu, f.r));
+    f.r.validated_only = false;
+    CHECK(backend_fallback(cpu, cuda, f.r));
+    auto degraded = cpu;
+    degraded.settings.loading = Loading::mapped;
+    CHECK(!backend_fallback(cuda, degraded, f.r));
+    degraded = cpu;
+    degraded.plan.key.model_revision += "changed";
+    CHECK(!backend_fallback(cuda, degraded, f.r));
     ++other.plan.key.context;
     CHECK(!backend_fallback(cuda, other, f.r));
     --other.plan.key.context;

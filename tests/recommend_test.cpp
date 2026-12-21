@@ -468,15 +468,22 @@ void ordering_and_evidence() {
     ext.download = 100 * mib;
     ext.license_reviewed = true;
     ext.quality_reviewed = true;
-    ext.status = Support::experimental;
+    ext.status = Support::validated;
     ext.evidence = "synthetic placement";
     ext.footprint = cpu.costs;
+    // Compare timing only at equal evidence strength. Label both
+    // synthetic profiles validated for this fixture alone.
+    registry.backends[0].status = Support::validated;
+    registry.backends[0].techniques[0].status = Support::validated;
     registry.external.push_back(ext);
     auto& entry = registry.external[0];
     CHECK(c.best().target == Target::cpu);
     registry.calibration.push_back({ext.key, 5, 10, 55, cpu.allocation, "synthetic comparison"});
     CHECK(c.best().key.backend == "Strata");
     CHECK(explain(c.best(), c.r, false).find("External recommendation only") != std::string::npos);
+    entry.status = Support::experimental;
+    CHECK(c.run().plans.size() == 1 && c.best().target == Target::cpu);
+    entry.status = Support::validated;
     entry.quality_reviewed = false;
     CHECK(c.best().target == Target::cpu);
     entry.quality_reviewed = true;
@@ -512,6 +519,9 @@ void ordering_and_evidence() {
     entry.footprint->host_engine = std::numeric_limits<Bytes>::max();
     CHECK(c.best().target == Target::cpu);
     entry = ext;
+    registry.backends[0].status = Support::experimental;
+    registry.backends[0].techniques[0].status = Support::experimental;
+    entry.status = Support::experimental;
     c.r.validated_only = true;
     c.none();
     entry.status = Support::validated;

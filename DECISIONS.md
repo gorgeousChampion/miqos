@@ -570,3 +570,9 @@ budget to a different API as fresh headroom. Fail closed on tampering,
 unclassified crashes, placement or cache mismatches, cancellation and
 output. Static MoE has no cross-backend quality guarantee. Revisit only
 with new parity and failure isolation evidence.
+
+Final review also requires validated status for external packs. Matched
+timings alone cannot authorize an experimental recommendation. Apply
+the same dense F16 and quality rules if pre-delivery resource drift would
+change APIs. The passive inventory now lists declared model, encoding
+and cache profiles separately from actual device evidence.

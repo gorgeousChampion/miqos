@@ -58,13 +58,13 @@ Bytes first_cores(Bytes mask, Count n) {
 std::optional<MemoryRequest> loading_need(const Plan& p, Loading mode) {
     auto need = p.allocation;
     if (mode == Loading::copy) return need;
-    if (p.key.build != "b13361" || p.advanced || p.integrated ||
-        (p.target != Target::cuda && p.target != Target::cpu)) return {};
+    const auto* pkg = package(p.target);
+    if (!pkg || p.key.build != pkg->revision || p.advanced || p.integrated) return {};
     if (mode == Loading::pageable) {
-        if (p.target != Target::cuda || !p.key.luid) return {};
+        if (!pkg->pageable || !p.key.luid) return {};
         return need; // don't spend speculative pinned-memory savings
     }
-    if (mode != Loading::mapped || !p.file_bytes || !*p.file_bytes ||
+    if (mode != Loading::mapped || !pkg->mapping || !p.file_bytes || !*p.file_bytes ||
         !p.costs.host_weights || *p.file_bytes < p.costs.host_weights) return {};
     const auto base = p.costs.allocation(p.key.luid);
     if (!base) return {};
@@ -379,7 +379,7 @@ bool backend_fallback(const Candidate& failed, const Candidate& alternate, const
     const auto& a = failed.plan;
     const auto& b = alternate.plan;
     const auto pair = profile(a.key.cache, a.key.technique);
-    return a.key.luid && !a.moe && !b.moe && !a.advanced && !b.advanced && !alternate.failed &&
+    return !a.moe && !b.moe && !a.advanced && !b.advanced && !alternate.failed &&
         a.target != b.target && package(a.target) && package(b.target) &&
         a.key.build == b.key.build && a.key.model_revision == b.key.model_revision &&
         a.architecture == b.architecture && a.quantization == b.quantization &&
