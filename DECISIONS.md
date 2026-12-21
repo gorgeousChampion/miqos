@@ -537,3 +537,13 @@ of sampled shared graphics usage but had mixed completion and generation
 effects. Four equal-output pairs with one observation each cannot justify
 a global loading change. Require repeated matched measurements including
 pressure, startup and steady use before relaxing the policy.
+
+## 6D.4 Package boundary
+
+Use one ordered DLL catalog for inventory, package costs and worker loading.
+Generate hashes from the pinned archive and module manifests. Check attributes
+and sizes before ranking. Never treat this as integrity verification. A worker
+must still retain verified handles before loading any module. CPU can reuse
+the identical base files from either package. Show required DLL bytes separately
+from archive sizes and planning reserves. No engine install or driver probing
+on the passive inventory path. Revisit file lists and costs on every ABI update.

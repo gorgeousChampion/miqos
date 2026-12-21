@@ -1,3 +1,4 @@
+#include "packages.hpp"
 #include "planning_fixture.hpp"
 
 #include <algorithm>
@@ -233,6 +234,24 @@ void mixed_adapters() {
     c.none();
     c.r.require_gpu = false;
     CHECK(c.best().target == Target::cpu);
+}
+
+void package_metadata() {
+    CHECK(packages().size() == 3 && !package(Target::external));
+    const auto cpu = package(Target::cpu), vk = package(Target::vulkan), cu = package(Target::cuda);
+    CHECK(cpu && vk && cu && cpu->download() == vk->download() && cu->download() == 779596125);
+    CHECK(cpu->installed() == 7817728 && vk->installed() == cpu->installed() + 7783424);
+    CHECK(cu->installed() == cpu->installed() + 100033536 + 473551360 + 553984 + 793328640);
+    CHECK(!vk->static_moe && !vk->flash && !vk->mapping && !vk->pageable);
+    CHECK(cu->static_moe && cu->flash && cu->mapping && cu->pageable && cpu->mapping && !cpu->pageable);
+    for (const auto& b : default_registry().backends) {
+        const auto p = package(b.target);
+        if (!p) { CHECK(b.target == Target::external); continue; }
+        CHECK(p->id == b.id && p->revision == b.revision && p->download() == b.dependency_download);
+        CHECK(!p->terms.empty() && !p->evidence.empty() && p->modules.back().role == Module::engine);
+        for (auto assets : {p->archives, p->modules})
+            for (const auto& a : assets) CHECK(a.bytes && a.sha256.size() == 64);
+    }
 }
 
 void cuda_capability() {
@@ -497,6 +516,7 @@ int main(int argc, char** argv) {
         compatibility();
         placement();
         mixed_adapters();
+        package_metadata();
         cuda_capability();
         advanced_placement();
         ordering_and_evidence();

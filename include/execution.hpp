@@ -21,6 +21,7 @@ struct Options {
 };
 
 // The command owns the console. No engine is loaded in this process.
+void list_engines();
 int run(const HardwareProfile&, const planning::Request&, Options, std::stop_token = {});
 int worker(std::wstring_view mapping);
 } // namespace miqos::execution

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "session.hpp"
+#include "packages.hpp"
 #include "gpu_nvml.hpp"
 #include <llama.h>
 #include <dxgi1_4.h>
@@ -44,21 +45,13 @@ struct Modules {
     fs::path dir;
     HMODULE base{}, registry{}, cpu{}, vk{}, llama{};
 
-    Handle verify(const wchar_t* name) const {
-        struct Entry { const wchar_t* name; const char* hash; };
-        static constexpr Entry entries[]{
-#include "engine_hashes.inc"
-        };
-        const auto it = std::find_if(std::begin(entries), std::end(entries), [&](const Entry& entry) {
-            return std::wstring_view(name) == entry.name;
-        });
-        require(it != std::end(entries), "Unrecognized engine DLL.");
-        const auto path = dir / name;
+    Handle verify(const Asset& asset) const {
+        const auto path = dir / asset.name;
         auto file = own(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                     FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         BY_HANDLE_FILE_INFORMATION info{};
         require(GetFileInformationByHandle(file.get(), &info) && !(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
-            && !info.nFileSizeHigh && info.nFileSizeLow < 1024 * mib && digest(file.get()) == it->hash,
+            && !info.nFileSizeHigh && info.nFileSizeLow == asset.bytes && digest(file.get()) == asset.sha256,
             "Engine DLL SHA-256 mismatch or unsafe path.");
         return file;
     }
@@ -75,30 +68,31 @@ struct Modules {
             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr)));
         // Verify the entire selected set before loading anything. Overlap
         // the largest CUDA file with the rest, never split a file digest.
-        struct Dependency { const wchar_t* name; HMODULE* module; };
-        std::vector<Dependency> deps{{L"libomp.dll", nullptr}, {L"ggml-base.dll", &base},
-            {L"ggml.dll", &registry}, {L"ggml-cpu-haswell.dll", &cpu}};
+        const auto* selected = package(j.target);
+        require(selected && selected->revision == "b13361", "Unsupported package.");
         std::future<Handle> cuda;
 #ifdef MIQOS_PROBE
         const auto verify_start = probe::now();
 #endif
-        if (j.target == Target::cuda) {
-            deps.insert(deps.end(), {{L"cudart64_12.dll", nullptr}, {L"cublasLt64_12.dll", nullptr},
-                                     {L"cublas64_12.dll", nullptr}, {L"ggml-cuda.dll", &vk}});
-            if (j.threads > 1)
-                cuda = std::async(std::launch::async, [this, name = deps.back().name] { return verify(name); });
-        } else if (j.need.luid) {
-            deps.push_back({L"ggml-vulkan.dll", &vk});
-        }
-        deps.push_back({L"llama.dll", &llama});
-        for (auto [name, module] : deps)
-            locks.push_back(module == &vk && cuda.valid() ? cuda.get() : verify(name));
+        if (j.target == Target::cuda && j.threads > 1)
+            for (const auto& a : selected->modules)
+                if (a.role == Module::accelerator)
+                    cuda = std::async(std::launch::async, [this, a] { return verify(a); });
+        for (const auto& a : selected->modules)
+            locks.push_back(a.role == Module::accelerator && cuda.valid() ? cuda.get() : verify(a));
 #ifdef MIQOS_PROBE
         verify_ms = probe::now() - verify_start;
 #endif
-        for (auto [name, module] : deps) {
-            auto h = load(name);
-            if (module) *module = h;
+        for (const auto& a : selected->modules) {
+            auto h = load(a.name);
+            switch (a.role) {
+            case Module::dependency: break;
+            case Module::base: base = h; break;
+            case Module::registry: registry = h; break;
+            case Module::cpu: cpu = h; break;
+            case Module::accelerator: vk = h; break;
+            case Module::engine: llama = h; break;
+            }
         }
     }
 };

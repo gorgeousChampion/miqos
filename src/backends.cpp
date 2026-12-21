@@ -1,13 +1,18 @@
-#include "recommend.hpp"
+#include "packages.hpp"
 
 namespace miqos::planning {
 
 Registry default_registry() {
     Backend cpu;
-    cpu.id = "llama.cpp CPU";
-    cpu.revision = "b13361";
-    cpu.dependency = "Windows x64 package with AVX2/FMA CPU backend";
-    cpu.dependency_download = 30'597'316; // b13361 Vulkan archive contains both backends
+    auto describe = [](Backend& b, Target target) {
+        const auto& p = *package(target);
+        b.target = target;
+        b.id = p.id;
+        b.revision = p.revision;
+        b.dependency = p.requirement;
+        b.dependency_download = p.download();
+    };
+    describe(cpu, Target::cpu);
     cpu.status = Support::experimental;
     cpu.architectures = {"llama", "qwen2", "qwen3", "qwen2moe", "qwen3moe", "olmoe"};
     cpu.tokenizers = {"llama", "gpt2"};
@@ -19,9 +24,7 @@ Registry default_registry() {
     cpu.shared_staging = 0;
 
     auto vk = cpu;
-    vk.id = "llama.cpp Vulkan";
-    vk.target = Target::vulkan;
-    vk.dependency = "Windows x64 package and a compatible Vulkan driver";
+    describe(vk, Target::vulkan);
     vk.host_overhead = 384 * mib;
     vk.device_overhead = 384 * mib;
     vk.shared_staging = 128 * mib;
@@ -30,19 +33,16 @@ Registry default_registry() {
     vk.techniques.push_back({Cache::q8,Support::experimental});
     vk.techniques.push_back({Cache::q8_f16,Support::experimental,"qwen2"});
     auto cuda = vk;
-    cuda.id = "llama.cpp CUDA";
-    cuda.target = Target::cuda;
+    describe(cuda, Target::cuda);
     cuda.vendor = 0x10de;
     // Pageable CPU weights in this adapter. Reserve additional WDDM and
     // CUDA runtime space even with all transformer blocks on the device.
     cuda.shared_staging = 192 * mib;
     cuda.host_overhead = 512 * mib;
-    cuda.dependency = "b13361 CUDA 12.4 package, runtime and compatible NVIDIA driver";
-    cuda.dependency_download = 779'596'125; // package plus runtime archives
     cuda.techniques.resize(1);
     for (const auto id : {Cache::bf16, Cache::q8_f16, Cache::q8, Cache::q8_q4})
         cuda.techniques.push_back({id, Support::experimental, "qwen2"});
-    cuda.host_experts = true; // static planning only
+    cuda.host_experts = true; // static placement requires consent
     cpu.techniques.push_back({Cache::q8_f16,Support::experimental});
 
     // This external engine uses pack-specific placement. Only a scoped

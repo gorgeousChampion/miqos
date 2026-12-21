@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "packages.hpp"
 #include "tuning.hpp"
 
 #include <bcrypt.h>
@@ -460,6 +461,49 @@ std::wstring read_prompt(const fs::path& path) {
 } // namespace
 #endif
 
+namespace {
+fs::path package_root() {
+    wchar_t exe[32768]{};
+    const auto n = GetModuleFileNameW(nullptr, exe, 32768);
+    check(n && n < 32768, "Cannot locate installed engine packages.");
+    return fs::path(exe).parent_path().parent_path().parent_path();
+}
+Installation locate(const Package& p, const fs::path& root, const fs::path& override_dir = {}) {
+    if (!override_dir.empty()) return inspect_package(p, override_dir);
+    auto result = inspect_package(p, root / p.folder);
+    if (p.target == Target::cpu && result.state != Presence::present) {
+        auto alternate = inspect_package(p, root / package(Target::cuda)->folder);
+        if (alternate.state == Presence::present) return alternate;
+    }
+    return result;
+}
+} // namespace
+
+void list_engines() {
+    const auto root = package_root();
+    const auto registry = default_registry();
+    std::cout << "Package catalog v" << Package::schema << ". File checks only. Hardware and drivers untested.\n";
+#ifndef MIQOS_HAS_LLAMA
+    std::cout << "Offline build. Execution disabled.\n";
+#endif
+    for (const auto& p : packages()) {
+        const auto found = locate(p, root);
+        std::cout << p.id << ' ' << p.revision << " - " << found.reason
+                  << "\n  " << p.requirement << "\n  " << p.terms
+                  << "\n  Download bytes=" << p.download() << " required DLL bytes=" << p.installed()
+                  << "\n  Files";
+        for (const auto& dll : p.modules) std::cout << ' ' << fs::path(dll.name).string();
+        std::cout << "\n  Static MoE=" << p.static_moe << " mmap=" << p.mapping
+                  << " pageable staging=" << p.pageable << " Flash Attention=" << p.flash;
+        for (const auto& b : registry.backends) if (b.target == p.target) {
+            std::cout << "\n  Estimated overhead MiB host/local/shared "
+                      << *b.host_overhead/mib << '/' << *b.device_overhead/mib << '/' << *b.shared_staging/mib;
+        }
+        std::cout << "\n  Evidence " << p.evidence << '\n';
+    }
+    std::cout << "Strata - external only. No verified comparison supplied.\n";
+}
+
 int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::stop_token stop) {
 #ifndef MIQOS_HAS_LLAMA
     (void)hw; (void)r; (void)o; (void)stop;
@@ -473,24 +517,16 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
           "Provide an engine directory, one model and a prompt.");
     Console console;
     auto abort = [&] { return stop.stop_requested() || InterlockedCompareExchange(&interrupted, 0, 0); };
-    auto common = o.engine, cuda = o.engine;
-    if (o.engine.empty()) {
-        wchar_t exe[32768]{};
-        const auto n = GetModuleFileNameW(nullptr, exe, 32768);
-        check(n && n < 32768, "Cannot locate installed engine packages.");
-        const auto root = fs::path(exe).parent_path().parent_path().parent_path();
-        common = root / L"engine-b13361";
-        cuda = root / L"engine-b13361-cuda";
-    }
-    auto installed = [](const fs::path& entry) {
-        std::error_code ec;
-        return fs::is_regular_file(entry, ec);
-    };
-    const bool allow_vk = !r.experimental_moe && (!o.fixed_backend || o.target == Target::vulkan) && installed(common / "ggml-vulkan.dll");
-    const bool allow_cuda = (!o.fixed_backend || o.target == Target::cuda) && installed(cuda / "ggml-cuda.dll");
-    const auto cpu = installed(common / "llama.dll") ? common : cuda;
-    if (!installed(cpu / "llama.dll") && o.engine.empty())
-        throw std::runtime_error("No installed engine package. Specify --engine-dir or install the pinned local package.");
+    const auto root = o.engine.empty() ? package_root() : fs::path{};
+    const auto cpu = locate(*package(Target::cpu), root, o.engine);
+    const auto vk = locate(*package(Target::vulkan), root, o.engine);
+    const auto cuda = locate(*package(Target::cuda), root, o.engine);
+    const bool allow_vk = !r.experimental_moe && !o.static_moe && (!o.fixed_backend || o.target == Target::vulkan)
+        && vk.state == Presence::present;
+    const bool allow_cuda = (!o.fixed_backend || o.target == Target::cuda) && cuda.state == Presence::present;
+    if (cpu.state != Presence::present && !allow_vk && !allow_cuda)
+        throw std::runtime_error("No installed engine package with complete dependencies. " + cpu.reason +
+                                 ". Check --engine-dir and restore the pinned package.");
 #ifdef MIQOS_PROBE
     const auto inspect_start = probe::now();
 #endif
@@ -522,20 +558,27 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
 #endif
     auto registry = default_registry();
     std::erase_if(registry.backends, [&](const auto& engine) {
-        return engine.target != Target::cpu && !(engine.target == Target::vulkan && allow_vk) &&
-               !(engine.target == Target::cuda && allow_cuda);
+        if (engine.target == Target::external) return true;
+        const auto& found = engine.target == Target::cpu ? cpu : engine.target == Target::cuda ? cuda : vk;
+        const auto& p = *package(engine.target);
+        if (engine.target != Target::cpu && o.fixed_backend && o.target != engine.target) return true;
+        if ((r.experimental_moe || o.static_moe) && !p.static_moe) return true;
+        if (found.state == Presence::present) return false;
+        if (o.details || r.require_gpu || o.fixed_backend)
+            std::cerr << "Excluded " << engine.id << ". " << found.reason << ". Check the pinned package.\n";
+        return true;
     });
     // No unverified cache or dynamic expert caching for MoE.
     for (auto& engine : registry.backends) {
         engine.tune_loading = o.automatic && !o.capacity && !o.loading &&
-            model.info.data_offset % 32 == 0 && engine.target != Target::vulkan;
+            model.info.data_offset % 32 == 0 && package(engine.target)->mapping;
         if (o.static_moe || r.experimental_moe) {
             engine.tune_batch = r.experimental_moe;
             std::erase_if(engine.techniques, [](const auto& t) { return t.pair != Cache::f16; });
             continue;
         }
         engine.tune_batch = true;
-        engine.tune_flash = engine.target == Target::cuda;
+        engine.tune_flash = package(engine.target)->flash;
         if (engine.target == Target::cpu && model.revision == stories_digest)
             engine.techniques.push_back({Cache::bf16, Support::experimental, "llama"});
 #ifdef MIQOS_PROBE
@@ -631,7 +674,8 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
         j.probe_options.inspect = plan_start - inspect_start;
         j.probe_options.planning = probe::now() - plan_start;
 #endif
-        const auto dir = fs::canonical(p.target == Target::cuda ? cuda : p.target == Target::vulkan ? common : cpu);
+        const auto dir = fs::canonical(p.target == Target::cuda ? cuda.directory :
+            p.target == Target::vulkan ? vk.directory : cpu.directory);
         check(dir.native().size() < std::size(j.directory) && GetDriveTypeW(dir.root_path().c_str()) == DRIVE_FIXED,
               "Expected a local engine directory.");
         std::copy(dir.native().begin(), dir.native().end(), std::begin(j.directory));

@@ -76,6 +76,7 @@ int wmain(int argc, wchar_t** argv) {
         const bool gpu = std::wstring_view(argv[1]) == L"gpu";
         if (!gpu && std::wstring_view(argv[1]) != L"cpu") return 1;
         Launch j{};
+        j.target = gpu ? Target::vulkan : Target::cpu;
         j.policy.ram.cap_bytes = 1536 * mib;
         if (gpu) j.policy.gpu.cap_bytes = 768 * mib;
         const auto hw = std::get<HardwareProfile>(detect_hardware(gpu ? GpuProbe::windows : GpuProbe::passive));
@@ -94,6 +95,7 @@ int wmain(int argc, wchar_t** argv) {
             require(j.need.luid.has_value(), "No usable discrete adapter.");
         }
         require(limits.fits(j.need), "Insufficient allowance for copy trial.");
+        j.host_commit = j.need.host_bytes;
         j.identity = identify(hw, j.need);
         auto dir = fs::canonical(argv[2]);
         require(dir.native().size() < std::size(j.directory) && GetDriveTypeW(dir.root_path().c_str()) == DRIVE_FIXED,

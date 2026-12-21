@@ -303,7 +303,8 @@ static void print_hardware(const HardwareProfile& profile) {
 }
 
 static void usage() {
-    std::cout << "miqos inspect <file.gguf> | inspect --shards <ordered files...>\n"
+    std::cout << "miqos engines (package inventory without loading engines)\n"
+                 "miqos inspect <file.gguf> | inspect --shards <ordered files...>\n"
                  "miqos run --prompt TEXT --ram-mib N [--gpu-mib N] [options] <file.gguf>\n"
                  "      Use --prompt-file PATH instead of --prompt for local UTF-8 text up to 1 MiB.\n"
                  "miqos run --capacity --ram-mib N [--gpu-mib N] [options] <file.gguf> (estimate only)\n"
@@ -625,6 +626,10 @@ static int show_recommendations(const Command& command, const HardwareProfile& h
 
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 2 && std::wstring_view(argv[1]) == L"engines") {
+            miqos::execution::list_engines();
+            return EXIT_SUCCESS;
+        }
         if (argc == 3 && std::wstring_view(argv[1]) == L"--worker") return miqos::execution::worker(argv[2]);
         if (argc > 1 && std::wstring_view(argv[1]) == L"inspect") {
             if (argc == 3) return inspect_file(miqos::gguf::inspect(argv[2]));

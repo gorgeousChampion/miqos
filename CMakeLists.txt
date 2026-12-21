@@ -14,6 +14,7 @@ add_library(miqos_core STATIC
     src/budget.cpp
     src/gguf.cpp
     src/backends.cpp
+    src/packages.cpp
     src/placement.cpp
     src/recommend.cpp
     src/optimizer.cpp
@@ -23,7 +24,7 @@ add_library(miqos_core STATIC
     src/gpu_dxgi.cpp
     src/gpu_nvml.cpp
 )
-target_include_directories(miqos_core PUBLIC include)
+target_include_directories(miqos_core PUBLIC include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(miqos_core PRIVATE dxgi dxcore gdi32 powrprof)
 
 include(cmake/llama.cmake)
@@ -43,6 +44,9 @@ if(BUILD_TESTING)
         add_test(NAME calibration.policy COMMAND "${Python3_EXECUTABLE}" -B
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/calibration_test.py")
     endif()
+    add_test(NAME backend.inventory COMMAND miqos engines)
+    set_tests_properties(backend.inventory PROPERTIES PASS_REGULAR_EXPRESSION "File checks only"
+                        FAIL_REGULAR_EXPRESSION "Verifying engine|generation_tok_s=")
     add_executable(execution_test tests/execution_test.cpp)
     target_include_directories(execution_test PRIVATE src)
     target_link_libraries(execution_test PRIVATE miqos_execution)
