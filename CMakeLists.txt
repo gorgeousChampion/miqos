@@ -61,6 +61,16 @@ if(BUILD_TESTING)
                 add_test(NAME moe.worker.${family} COMMAND miqos run --moe-static --backend cpu
                     --engine-dir "${MIQOS_LLAMA_DIR}" --ram-mib 1536 --context 128 --tokens 8
                     --prompt "Once upon a time" "${fixture}")
+                if(family STREQUAL "olmoe")
+                    add_test(NAME loading.mapped COMMAND miqos run --moe-static --backend cpu
+                        --memory mmap --engine-dir "${MIQOS_LLAMA_DIR}" --ram-mib 1536 --context 128
+                        --tokens 8 --prompt "Once upon a time" "${fixture}")
+                    set_tests_properties(loading.mapped PROPERTIES FIXTURES_REQUIRED tiny_olmoe
+                        PASS_REGULAR_EXPRESSION "view_bytes=[1-9][0-9]* lock_requested=0 locked_bytes=0 .*released=1" TIMEOUT 45)
+                    add_test(NAME loading.reject COMMAND miqos run --moe-static --backend cpu
+                        --memory pageable --ram-mib 1536 --prompt "Hello" "${fixture}")
+                    set_tests_properties(loading.reject PROPERTIES FIXTURES_REQUIRED tiny_olmoe WILL_FAIL TRUE)
+                endif()
                 add_test(NAME moe.auto.${family} COMMAND miqos run --moe-auto --no-history
                     --engine-dir "${MIQOS_LLAMA_DIR}" --ram-mib 1536 --context 128 --tokens 8
                     --prompt "Once upon a time" "${fixture}")

@@ -502,3 +502,21 @@ most 2.22% among tested fact arms. Quick and Deep correctly applied the cost
 gate at ten expected requests. Neither generated calibration evidence, so
 the lookup was a miss. Reconsider defaults only after matched, repeated
 quality and latency evidence on more than these two retrieval tasks.
+
+## 6D.3 Windows loading and transfer boundary
+
+Keep the locked inherited file handle, lazy tensors disabled and copy
+loading as the incumbent. b13361 exposes load_mode on the FILE* API.
+Windows maps the whole file and unmap_fragment does nothing. Charge
+the entire rounded view in place of host weight payload for physical
+planning. Retain the existing conservative private commit bound and
+job limit. No feasibility discount for paging or sparse activation.
+
+Never select b13361 MLOCK or MMAP_MLOCK. Its Windows retry changes
+the process working-set limits. Only allow a separate explicit bounded
+VirtualLock on an identified mapped view within the existing minimum,
+with an unlocked fallback. No privilege adjustment. Keep CUDA no_host
+for model weights after the failures in 010. Compare optional pageable
+staging via the child-only b13361 GGML_CUDA_NO_PINNED switch and check
+device capabilities. Do not infer pinning from requested host buffers.
+Revisit on backend changes or independent evidence. See benchmark 022.

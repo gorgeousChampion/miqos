@@ -49,9 +49,10 @@ struct Console {
     ~Console() { SetConsoleCtrlHandler(stop_console, FALSE); }
 };
 
-std::wstring environment() {
+std::wstring environment(optimization::Loading mode) {
     // Never inherit plugin, DLL search, OpenMP or driver overrides.
     std::wstring block;
+    if (mode == optimization::Loading::pageable) block = std::wstring(L"GGML_CUDA_NO_PINNED=1") + wchar_t{};
     for (auto key : {L"LOCALAPPDATA", L"SystemRoot", L"TEMP", L"TMP", L"USERPROFILE"}) {
         wchar_t value[4096]{};
         DWORD n = GetEnvironmentVariableW(key, value, 4096);
@@ -89,6 +90,18 @@ void report(const Metrics& s, const Job& j) {
         << "\nsteady_samples=" << s.samples << " steady_ws=" << s.steady_ws
         << " steady_local=" << s.steady_local << " steady_shared=" << s.steady_shared
         << "\nunloaded_local=" << s.unloaded_local << " unloaded_shared=" << s.unloaded_shared << '\n';
+    std::cout << "MEMORY strategy=" << optimization::name(j.settings.loading)
+              << " mmap_supported=" << s.mmap_supported << " mlock_supported=" << s.mlock_supported
+              << " view_bytes=" << s.view_bytes << " lock_requested=" << j.lock_limit
+              << " locked_bytes=" << s.locked_bytes << " lock_error=" << s.lock_error
+              << " sampled_pages=" << s.sampled_pages << " valid_pages=" << s.valid_pages
+              << " released=" << s.released << " host_buffer_cap=" << s.host_buffer
+              << " cuda_compute=" << s.cuda_compute << " cuda_output=" << s.cuda_output
+              << " async_reported=" << s.async_reported
+              << " async_cap=" << s.async_upload << " commit_host_bound=" << j.host_commit
+              << " load_faults=" << s.faults_loaded << " total_faults=" << s.page_faults
+              << " private_mean=" << s.steady_commit << " available_min=" << s.min_available << '\n';
+    if (j.lock_limit && !s.locked_bytes) std::cout << "Lock unavailable. Continued with unlocked pages.\n";
     if (j.moe_plan.count) {
         const auto& e = s.placement;
         std::cout << "MOE requested_blocks=" << (j.offload ? j.offload - 1 : 0)
@@ -187,7 +200,8 @@ void emit(Channel& c, std::string_view piece) {
     InterlockedExchange(&c.written, pos);
 }
 
-int supervise(const Launch& j, std::stop_token stop, Bytes* reduced_gpu_cap, Observation* trial, bool console_owned) {
+int supervise(const Launch& j, std::stop_token stop, Bytes* reduced_gpu_cap, Observation* trial, bool console_owned,
+              bool* unavailable) {
     std::optional<Console> console;
     if (!console_owned) console.emplace();
     const auto started = steady_clock::now();
@@ -227,7 +241,7 @@ int supervise(const Launch& j, std::stop_token stop, Bytes* reduced_gpu_cap, Obs
     auto len = GetSystemDirectoryW(system, 512);
     check(n && n < 32768 && len && len < 512, "Cannot resolve the trusted executable.");
     auto args = L"miqos --worker " + std::to_wstring(reinterpret_cast<uintptr_t>(mapping.get()));
-    auto env = environment();
+    auto env = environment(j.settings.loading);
     STARTUPINFOEXW start{};
     start.StartupInfo.cb = sizeof(start);
     start.lpAttributeList = attrs.list;
@@ -287,6 +301,9 @@ int supervise(const Launch& j, std::stop_token stop, Bytes* reduced_gpu_cap, Obs
     DWORD code{};
     check(GetExitCodeProcess(process.get(), &code), "Cannot check worker exit.");
     if (code || !c.complete || stopping || cancelled(c)) {
+        if (unavailable && code == 1 && !c.complete && !offset && !stopping && !cancelled(c) &&
+            !stop.stop_requested() && j.settings.loading != optimization::Loading::copy && c.unavailable)
+            *unavailable = true;
         if (reduced_gpu_cap && code == 1 && !c.complete && !offset && !stopping && !cancelled(c) &&
             !stop.stop_requested() && !InterlockedCompareExchange(&interrupted, 0, 0) &&
             j.need.luid && j.offload > 2 && c.reduced_gpu_cap &&
@@ -510,6 +527,8 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
     });
     // No unverified cache or dynamic expert caching for MoE.
     for (auto& engine : registry.backends) {
+        engine.tune_loading = o.automatic && !o.capacity && !o.loading &&
+            model.info.data_offset % 32 == 0 && engine.target != Target::vulkan;
         if (o.static_moe || r.experimental_moe) {
             engine.tune_batch = r.experimental_moe;
             std::erase_if(engine.techniques, [](const auto& t) { return t.pair != Cache::f16; });
@@ -559,11 +578,16 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
             });
         });
     }
-    auto prepare = [&](const HardwareProfile& current, const Plan& p, const planning::Request& policy) {
+    auto prepare = [&](const HardwareProfile& current, const Plan& p, const planning::Request& policy, optimization::Loading loading) {
         const auto budgets = budget_resources(current, policy.limits);
         validate(p, policy, o.tokens);
         const auto& k = p.key;
-        check(budgets.fits(p.allocation), "Parent resource check failed.");
+        const auto need = optimization::loading_need(p, loading);
+        check(need && budgets.fits(*need), "Loading mode unsupported or exceeds physical RAM or GPU allowance.");
+        check(loading != optimization::Loading::mapped || model.info.data_offset % 32 == 0,
+              "Unaligned model data cannot be mapped.");
+        check(!o.lock_limit || (loading == optimization::Loading::mapped && !o.automatic &&
+              o.lock_limit <= 32 * mib), "Locking requires an explicit bounded manual mapping.");
         Launch j{};
 #ifdef MIQOS_HOLDOUT
         j.direct = o.static_moe;
@@ -572,7 +596,11 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
         j.policy = policy.limits;
         j.ram = budgets.ram;
         j.parent = budgets.query_process_id;
-        j.need = p.allocation;
+        j.need = *need;
+        j.settings.loading = loading;
+        j.host_commit = p.allocation.host_bytes;
+        j.file_bytes = model.info.file_bytes;
+        j.lock_limit = o.lock_limit;
         j.identity = identify(current, j.need);
         check(j.identity == identify(hw, j.need), "The selected adapter changed. Replan.");
         for (const auto& gpu : budgets.options) if (gpu.adapter_luid == k.luid) j.gpu = gpu;
@@ -631,7 +659,7 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
     if (o.automatic)
         return optimize(hw, bounded, o, model, file.get(), registry, proof, prepare, abort, stop);
     auto execute = [&](const HardwareProfile& current, const Plan& p, const planning::Request& policy, Bytes* reduced_cap) {
-        auto j = prepare(current, p, policy);
+        auto j = prepare(current, p, policy, o.loading.value_or(optimization::Loading::copy));
         std::cout << explain(p, policy, o.details)
                   << "Verifying engine and resources before loading...\n" << std::flush;
         return supervise(j, stop, reduced_cap, nullptr, true);

@@ -54,6 +54,39 @@ Bytes first_cores(Bytes mask, Count n) {
 }
 } // namespace
 
+std::optional<MemoryRequest> loading_need(const Plan& p, Loading mode) {
+    auto need = p.allocation;
+    if (mode == Loading::copy) return need;
+    if (p.key.build != "b13361" || p.advanced || p.integrated ||
+        (p.target != Target::cuda && p.target != Target::cpu)) return {};
+    if (mode == Loading::pageable) {
+        if (p.target != Target::cuda || !p.key.luid) return {};
+        return need; // don't spend speculative pinned-memory savings
+    }
+    if (mode != Loading::mapped || !p.file_bytes || !*p.file_bytes ||
+        !p.costs.host_weights || *p.file_bytes < p.costs.host_weights) return {};
+    const auto base = p.costs.allocation(p.key.luid);
+    if (!base) return {};
+    constexpr Bytes mask = 65535; // round up to Windows allocation granularity
+    const auto other = base->host_bytes - p.costs.host_weights;
+    const auto maximum = std::numeric_limits<Bytes>::max();
+    if (*p.file_bytes > maximum - mask) return {};
+    const auto view = (*p.file_bytes + mask) & ~mask;
+    if (view > maximum - other) return {};
+    // Windows retains the entire view, even for fully offloaded blocks.
+    // Observed high water can raise this estimate but never lower it.
+    need.host_bytes = std::max(need.host_bytes, other + view);
+    return need;
+}
+
+bool lock_allowed(Bytes view, Bytes requested, Bytes minimum, Bytes maximum) {
+    // Whole read-only view only. Leave half the existing minimum for
+    // other pages and never adjust the process working set.
+    return view && requested && view <= requested && requested <= 32 * mib &&
+           minimum <= maximum && maximum != std::numeric_limits<Bytes>::max() &&
+           view <= minimum / 2;
+}
+
 Forecast predict(const HardwareProfile& h, const Plan& p, Work w) {
     const auto& k = p.key;
     const auto& cpu = h.cpu;
@@ -254,6 +287,18 @@ Space generate(const HardwareProfile& h, const Model& model, const Request& r, c
         };
         if (seed.plan.target == Target::external) continue;
         for (const auto& b : registry.backends) if (b.id == k.backend) {
+            if (b.tune_loading && !work.resident && !model.info.split && model.info.data_offset % 32 == 0) {
+                // Hold placement, precision, thread count and batch constant.
+                // No projected speedup. Admit only fully affordable challengers.
+                const auto resources = budget_resources(h, r.limits);
+                for (auto mode : {Loading::mapped, Loading::pageable}) {
+                    const auto need = loading_need(seed.plan, mode);
+                    if (!need || !resources.fits(*need)) continue;
+                    auto alternate = seed.settings;
+                    alternate.loading = mode;
+                    add(alternate);
+                }
+            }
             if (!seed.plan.moe && b.tune_flash && k.luid && k.cache_on_device && k.gpu_layers == k.layers && !seed.plan.advanced)
                 add({128, 128, true});
             if (b.tune_batch && work.prompt_bytes > 64 && ctx >= 128) {
@@ -301,6 +346,17 @@ void diversify(Space& space) {
             }
         }
     };
+    // Keep the copy incumbent first. Compare its loading variants inside
+    // the existing trial limits, without expanding the placement product.
+    for (auto mode : {Loading::mapped, Loading::pageable}) {
+        auto it = std::find_if(list.begin() + next, list.end(), [&](const Candidate& c) {
+            return c.settings.loading == mode && c.plan.key == list.front().plan.key;
+        });
+        if (it != list.end()) {
+            std::rotate(list.begin() + next, it, it + 1);
+            ++next;
+        }
+    }
     if (list.front().plan.moe) include([](const Key& k) { return k.luid ? family_id(k) : 3u; });
     include([](const Key& k) { return std::tie(k.backend, k.luid); });
     include([](const Key& k) { return k.cache; });

@@ -312,6 +312,7 @@ static void usage() {
                  "      --requests N  Expected identical cold requests including this one (1 to 1000000)\n"
                  "      --force-calibration  Deep only, waive payback check within the time budget\n"
                  "      Instant is the default. Quick and Deep may repeat the prompt locally before answering.\n"
+                 "      --memory copy|mmap|pageable (fixed backend experiments) [--lock-mib 1..32 with mmap only]\n"
                  "      --moe-auto (experimental automatic static placement, answers may change)\n"
                  "      --moe-static --backend cpu|cuda [--gpu-blocks N] [--cpu-expert-blocks N] (experimental)\n"
                  "      --engine-dir DIR [--backend cpu|vulkan|cuda] [--tokens N] [planning options]\n"
@@ -396,6 +397,13 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
             }
             continue;
         }
+        if (command.run && option == L"--memory" && !run.loading) {
+            if (value == L"copy") run.loading = opt::Loading::copy;
+            else if (value == L"mmap") run.loading = opt::Loading::mapped;
+            else if (value == L"pageable") run.loading = opt::Loading::pageable;
+            else return false;
+            continue;
+        }
         if (command.run && option == L"--history" && !value.empty()) { run.history = value; continue; }
         if (command.run && option == L"--optimize" && !mode_set) {
             mode_set = true;
@@ -474,6 +482,10 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
                 run.optimization.requests = count;
                 continue;
             }
+            if (command.run && option == L"--lock-mib" && count && count <= 32 && !run.lock_limit) {
+                run.lock_limit = amount * miqos::mib;
+                continue;
+            }
             if (command.run && option == L"--seconds" && count && count <= 3600 && !run.optimization.seconds) {
                 run.optimization.seconds = count; continue;
             }
@@ -521,6 +533,10 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
             run.automatic = false;
             if (run.target == planning::Target::cuda) request.require_gpu = true;
         } else if (run.gpu_blocks || run.cpu_expert_blocks) return false;
+        if (run.lock_limit && run.loading != opt::Loading::mapped) return false;
+        if (run.loading && *run.loading != opt::Loading::copy &&
+            (run.automatic || !run.fixed_backend || run.target == planning::Target::vulkan ||
+             (run.loading == opt::Loading::pageable && run.target != planning::Target::cuda))) return false;
         if (!goal_set && request.priority == planning::Priority::speed) run.optimization.goal = opt::Goal::generation;
         if (run.optimization.goal == opt::Goal::responsive) {
             if (policy.responsiveness == miqos::Responsiveness::throughput) return false;

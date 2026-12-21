@@ -24,6 +24,7 @@ void describe(const opt::Candidate& c) {
               << k.gpu_layers << " GPU blocks, " << k.cache << (k.cache_on_device ? " device KV" : " host KV")
               << ", batch " << c.settings.batch << "/" << c.settings.micro
               << ", flash " << (c.settings.flash ? "on" : "off") << ", affinity " << c.settings.affinity;
+    if (c.settings.loading != opt::Loading::copy) std::cout << ", memory " << opt::name(c.settings.loading);
     if (c.plan.moe) std::cout << ", CPU expert prefix " << k.cpu_expert_layers;
     if (k.luid) std::cout << ", LUID " << *k.luid;
 }
@@ -44,7 +45,7 @@ void forecast(const opt::Candidate& c) {
     band("first_ms", f.first);
     band("decode_tok_s", 1000. / f.interval);
     band("total_ms", f.total);
-    const auto& m = c.plan.allocation;
+    const auto m = opt::loading_need(c.plan, c.settings.loading).value_or(c.plan.allocation);
     std::cout << " host_bytes=" << m.host_bytes << " local_bytes=" << m.local_bytes
               << " shared_bytes=" << m.non_local_bytes << '\n';
 }
@@ -116,10 +117,11 @@ void explain_search(const opt::Space& space, const opt::Decision& result, double
         std::cout << "Excluded " << rejected.subject << ". " << rejected.reason << '\n';
 }
 
-bool fits(const HardwareProfile& h, const Request& r, const Plan& p) {
+bool fits(const HardwareProfile& h, const Request& r, const Plan& p, opt::Loading loading = opt::Loading::copy) {
     const auto resources = budget_resources(h, r.limits);
     const auto& a = p.allocation;
-    if (!resources.fits(a) || h.cpu.physical_cores < p.key.threads ||
+    const auto physical = opt::loading_need(p, loading);
+    if (!physical || !resources.fits(*physical) || h.cpu.physical_cores < p.key.threads ||
         r.reserve_cores > h.cpu.physical_cores - p.key.threads) return false;
     // Match the worker's private commit ceiling including WDDM backing.
     MEMORYSTATUSEX status{};
@@ -189,7 +191,7 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
     auto space = opt::generate(hw, model, r, registry, proof, o.optimization.goal, work);
     auto& list = space.candidates;
     const auto before = list.size();
-    std::erase_if(list, [&](const auto& c) { return !fits(hw, r, c.plan); });
+    std::erase_if(list, [&](const auto& c) { return !fits(hw, r, c.plan, c.settings.loading); });
     opt::diversify(space);
     space.excluded += before - list.size();
     if (list.empty()) {
@@ -216,10 +218,10 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         auto current = fresh(o, r);
         if (cancelled()) return {{}, opt::Stop::cancelled};
         if (remaining() <= 0) return {{}, opt::Stop::deadline};
-        if (!fits(current, r, c.plan)) return {{}, opt::Stop::resources};
+        if (!fits(current, r, c.plan, c.settings.loading)) return {{}, opt::Stop::resources};
         if (current.ac_power != hw.ac_power || current.cpu.limit_mhz != hw.cpu.limit_mhz)
             return {{}, opt::Stop::conditions};
-        auto j = prepare(current, c.plan, r);
+        auto j = prepare(current, c.plan, r, c.settings.loading);
         j.trial = true;
         j.settings = c.settings;
         Observation trial{deadline, {}};
@@ -272,7 +274,7 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
             (!decision.observed || &candidate != &list.front() ||
              !opt::can_revert_moe(list[decision.selected], candidate, space.tokens))) return false;
         return !candidate.failed && p.key.cache == original.key.cache && p.key.context == original.key.context &&
-               fits(current, r, p);
+               fits(current, r, p, candidate.settings.loading);
     };
     unsigned fallbacks = 0;
     const auto still_valid = [&](const opt::Candidate& c) {
@@ -300,10 +302,17 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         ++fallbacks;
         std::cout << "Conditions changed. Using a freshly checked estimate.\n";
     }
+    bool unavailable = false;
     auto launch = [&](const HardwareProfile& profile, const Request& policy, const opt::Candidate& c, Bytes* reduced) {
-        auto j = prepare(profile, c.plan, policy);
+        auto j = prepare(profile, c.plan, policy, c.settings.loading);
         j.settings = c.settings;
         std::cout << explain(c.plan, policy, o.details, true);
+        if (c.settings.loading == opt::Loading::mapped)
+            std::cout << "Using a measured file mapping. RAM allowance covers the entire file.\n";
+        else if (c.settings.loading == opt::Loading::pageable)
+            std::cout << "Using measured pageable CUDA transfers. CPU weights remain pageable.\n";
+        else if (o.details)
+            std::cout << "Keeping ordinary loading. No eligible memory alternative won this selection.\n";
         if (c.plan.moe) {
             const auto& k = c.plan.key;
             std::cout << "Using " << k.gpu_layers << " GPU blocks and " << k.cpu_expert_layers
@@ -319,11 +328,20 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
             std::cout << '\n';
         }
         std::cout << "Verifying engine and resources before loading...\n" << std::flush;
-        return cancelled() ? 1 : supervise(j, stop, reduced, nullptr, true);
+        return cancelled() ? 1 : supervise(j, stop, reduced, nullptr, true, &unavailable);
     };
     const auto& chosen = list[selected];
     Bytes reduced{};
     const int code = launch(current, r, chosen, &reduced);
+    if (code && unavailable && !fallbacks && !cancelled() && decision.observed) {
+        current = fresh(o, r);
+        const auto& base = list.front();
+        if (base.settings == opt::baseline(base.plan) && base.plan.key == chosen.plan.key && matches(base)) {
+            ++fallbacks;
+            std::cerr << "Memory capability changed before loading. Retrying the copy incumbent once.\n";
+            return launch(current, r, base, nullptr);
+        }
+    }
     if (!code || !reduced || fallbacks || chosen.plan.moe || cancelled()) return code;
     auto retry = r;
     retry.require_gpu = true;

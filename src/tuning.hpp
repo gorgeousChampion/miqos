@@ -3,7 +3,7 @@
 
 namespace miqos::execution {
 namespace opt = optimization;
-using Prepare = std::function<Launch(const HardwareProfile&, const Plan&, const Request&)>;
+using Prepare = std::function<Launch(const HardwareProfile&, const Plan&, const Request&, opt::Loading)>;
 using Cancel = std::function<bool()>;
 
 struct History {

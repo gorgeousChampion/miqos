@@ -110,6 +110,7 @@ struct Api : Modules {
     ENTRY(base, ggml_backend_cpu_buffer_type);
     ENTRY(base, ggml_backend_dev_buffer_type);
     ENTRY(base, ggml_backend_buffer_get_type);
+    ENTRY(base, ggml_backend_buffer_is_host);
     ENTRY(base, ggml_backend_buffer_get_usage);
     ENTRY(base, ggml_backend_buffer_name);
     ENTRY(base, ggml_nbytes);
@@ -120,6 +121,8 @@ struct Api : Modules {
     ENTRY(llama, llama_backend_init);
     ENTRY(llama, llama_backend_free);
     ENTRY(llama, llama_model_default_params);
+    ENTRY(llama, llama_supports_mmap);
+    ENTRY(llama, llama_supports_mlock);
     ENTRY(llama, llama_context_default_params);
     ENTRY(llama, llama_model_load_from_file_ptr);
     ENTRY(llama, llama_model_free);
@@ -231,7 +234,8 @@ struct Guard {
         system.dwLength = sizeof(system);
         require(GlobalMemoryStatusEx(&system), "Cannot recheck system commit.");
         Bytes remaining = std::min<Bytes>(system.ullAvailPageFile, j.policy.ram.cap_bytes);
-        for (Bytes cost : {j.need.host_bytes, j.need.non_local_bytes, j.need.local_bytes}) {
+        require(j.host_commit && j.host_commit <= j.need.host_bytes, "Missing host commit allowance.");
+        for (Bytes cost : {j.host_commit, j.need.non_local_bytes, j.need.local_bytes}) {
             require(cost <= remaining, "Insufficient commit allowance including potential graphics backing store.");
             remaining -= cost;
         }

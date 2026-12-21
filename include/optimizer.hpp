@@ -25,10 +25,23 @@ struct Forecast {
     double init{}, load{}, setup{}, prompt{}, interval{}, first{}, total{}, trial{};
     Count inputs{};
 };
+enum class Loading { copy, mapped, pageable };
+constexpr std::string_view name(Loading mode) {
+    switch (mode) {
+    case Loading::copy: return "copy";
+    case Loading::mapped: return "mmap";
+    case Loading::pageable: return "pageable";
+    }
+    return "invalid";
+}
+// Physical envelope, independent of the copy-based private commit check.
+std::optional<MemoryRequest> loading_need(const Plan&, Loading);
+bool lock_allowed(Bytes view, Bytes requested, Bytes minimum, Bytes maximum);
 struct Settings {
     Count batch = 128, micro = 128;
     bool flash{};
     Bytes affinity{};
+    Loading loading = Loading::copy;
     auto operator<=>(const Settings&) const = default;
 };
 

@@ -1,4 +1,4 @@
-#include "llama_runtime.hpp"
+#include "model_view.hpp"
 
 namespace miqos::execution {
 using namespace llama;
@@ -42,6 +42,7 @@ struct PlacementObserver {
     ggml_backend_buffer_type_t cpu, gpu;
     moe::Audit audit;
     bool invalid{}, done{};
+    ModelView view{};
 #ifdef MIQOS_PROBE
     probe::Parity* capture{};
 #endif
@@ -70,7 +71,15 @@ struct PlacementObserver {
                 if (!t || !t->buffer || self.api.ggml_backend_buffer_get_usage(t->buffer) !=
                         GGML_BACKEND_BUFFER_USAGE_WEIGHTS) continue;
                 const auto type = self.api.ggml_backend_buffer_get_type(t->buffer);
-                if (!type || (type != self.cpu && type != self.gpu)) {
+                // b13361 wraps mapped CPU tensors in a distinct buffer
+                // type. Check the actual host allocation and tensor span.
+                const auto ptr = reinterpret_cast<uintptr_t>(t->data);
+                const auto base = reinterpret_cast<uintptr_t>(self.view.base);
+                const bool host = self.view.base
+                    ? self.api.ggml_backend_buffer_is_host(t->buffer) && ptr >= base &&
+                      ptr - base < self.view.extent && self.api.ggml_nbytes(t) <= self.view.extent - (ptr - base)
+                    : type == self.cpu;
+                if (!type || (type != self.gpu && !host)) {
                     self.invalid = true;
                     break;
                 }
@@ -92,7 +101,22 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
     mp.n_gpu_layers = static_cast<int>(j.offload);
     mp.main_gpu = 0;
     mp.split_mode = LLAMA_SPLIT_MODE_NONE;
-    mp.load_mode = LLAMA_LOAD_MODE_NONE;
+    using optimization::Loading;
+    const auto mode = j.settings.loading;
+    const bool mapped = mode == Loading::mapped;
+    s.mmap_supported = api.llama_supports_mmap();
+    s.mlock_supported = api.llama_supports_mlock();
+    ggml_backend_dev_props props{};
+    if (device) api.ggml_backend_dev_get_props(device, &props);
+    s.host_buffer = props.caps.host_buffer;
+    s.async_upload = props.caps.async && props.caps.events && s.host_buffer;
+    const bool supported = mode == Loading::copy || (mapped && s.mmap_supported &&
+            (!device || (j.target == Target::cuda && props.caps.mmap_support))) ||
+            (mode == Loading::pageable && j.target == Target::cuda && device && !s.host_buffer);
+    c.unavailable = !supported;
+    require(supported, "Requested loading or transfer mode unavailable.");
+    require(!j.lock_limit || (mapped && !j.trial && j.lock_limit <= 32 * mib), "Invalid lock allowance.");
+    mp.load_mode = mapped ? LLAMA_LOAD_MODE_MMAP : LLAMA_LOAD_MODE_NONE;
     mp.lazy_mode = LLAMA_LAZY_MODE_OFF;
     mp.use_extra_bufts = false;
     // Otherwise GGML pins the CPU portion of the weights in CUDA_Host.
@@ -130,6 +154,20 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
         api.llama_model_load_from_file_ptr(file, mp), api.llama_model_free);
     s.load_ms = elapsed(start);
     require(model && !cancelled(c), "Model load failed, cancelled or allocation refused.");
+    require(InterlockedCompareExchange(&c.load_confirmed, 0, 0) == 1, "Backend load mode not confirmed.");
+    ModelView view{};
+    if (mapped) {
+        view = model_view(j.file, j.file_bytes);
+        require(view.base && view.extent <= j.need.host_bytes, "Requested read-only model mapping missing.");
+        s.view_bytes = view.extent;
+        if (observer) observer->view = view;
+    }
+    ViewLock locked(view, j.lock_limit, s);
+    require(guard.measure(), "Resource pressure after loading.");
+    {
+        std::lock_guard lock(guard.measurements);
+        s.faults_loaded = s.page_faults;
+    }
     require(api.llama_model_n_layer(model.get()) == static_cast<int>(j.layers), "Model layer count changed.");
     const auto* vocab = api.llama_model_get_vocab(model.get());
     require(vocab && api.llama_vocab_n_tokens(vocab) > 0, "Vocabulary is unavailable.");
@@ -334,6 +372,12 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
         }
     };
     complete(start);
+    s.cuda_compute = InterlockedCompareExchange(&c.pinned_compute, 0, 0) != 0;
+    s.cuda_output = InterlockedCompareExchange(&c.pinned_output, 0, 0) != 0;
+    s.async_reported = InterlockedCompareExchange(&c.async_used, 0, 0) != 0;
+#ifdef MIQOS_PROBE
+    if (mapped) sample_view(view, s);
+#endif
 #ifdef MIQOS_HOLDOUT
     if (!j.trial) held.end = holdout::counter();
     if (!j.trial && !j.direct) {
@@ -433,6 +477,7 @@ void generate(Channel& c, Api& api, Guard& guard, ggml_backend_dev_t device, FIL
     }
     c.trace.cleanup = probe::now();
 #endif
+    require(locked.release(), "Failed to release model view lock.");
 }
 
 } // namespace
@@ -484,6 +529,19 @@ void run_llama(Channel& c) {
                 "Installed cache layout disagrees with the planned block size.");
     }
     api.llama_log_set([](ggml_log_level level, const char* message, void* user) {
+        if (message) {
+            auto& channel = *static_cast<Channel*>(user);
+            const bool mapped = channel.job.settings.loading == optimization::Loading::mapped;
+            if (std::strstr(message, "loading model tensors") &&
+                std::strstr(message, mapped ? "(load_mode = mmap)" : "(load_mode = none)"))
+                InterlockedExchange(&channel.load_confirmed, 1);
+            if (std::strstr(message, "CUDA_Host")) {
+                if (std::strstr(message, "compute buffer size")) InterlockedExchange(&channel.pinned_compute, 1);
+                if (std::strstr(message, "output buffer size")) InterlockedExchange(&channel.pinned_output, 1);
+            }
+            if (std::strstr(message, "using async uploads for device"))
+                InterlockedExchange(&channel.async_used, 1);
+        }
         if (message && std::strstr(message, "llama_kv_cache: size =")) {
             auto& channel = *static_cast<Channel*>(user);
             const auto* pair = profile(channel.job.cache);
@@ -579,6 +637,10 @@ void run_llama(Channel& c) {
     if (telemetry.joinable()) {
         telemetry.request_stop();
         telemetry.join();
+    }
+    if (c.stats.view_bytes) {
+        require(!model_view(j.file, j.file_bytes).base, "Model view still mapped after unloading.");
+        c.stats.released = true;
     }
     guard.finish();
     SYSTEM_POWER_STATUS status{};

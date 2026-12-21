@@ -15,6 +15,8 @@ struct Options {
     std::filesystem::path history;
     bool persist = true;
     bool static_moe{};
+    std::optional<optimization::Loading> loading;
+    planning::Bytes lock_limit{};
     std::optional<planning::Count> gpu_blocks, cpu_expert_blocks;
 };
 

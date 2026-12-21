@@ -48,6 +48,7 @@ struct Job {
     Count context{}, tokens{}, threads{}, layers{}, offload{};
     Target target = Target::cpu;
     bool gpu_cache{}, telemetry{};
+    Bytes file_bytes{}, host_commit{}, lock_limit{};
     Cache cache = Cache::f16;
     moe::Manifest moe_plan{};
     wchar_t directory[2048]{};
@@ -68,6 +69,10 @@ struct Metrics {
     moe::Evidence placement{};
     Bytes steady_commit{}, min_available{};
     Count page_faults{};
+    Bytes view_bytes{}, locked_bytes{};
+    Count lock_error{}, sampled_pages{}, valid_pages{}, faults_loaded{};
+    bool mmap_supported{}, mlock_supported{}, host_buffer{}, async_upload{}, released{};
+    bool cuda_compute{}, cuda_output{}, async_reported{};
     Bytes peak_ws{}, peak_commit{}, peak_local{}, peak_shared{};
     Bytes steady_ws{}, steady_local{}, steady_shared{};
     Bytes unloaded_local{}, unloaded_shared{};
@@ -88,13 +93,14 @@ struct Channel {
     moe::Weight weights[256 * 18 + 3]{};
     char prompt[prompt_limit + 1]{};
     volatile LONG cancel{}, written{};
+    volatile LONG load_confirmed{}, pinned_compute{}, pinned_output{}, async_used{};
     volatile LONG flash_confirmed{}, cache_confirmed{};
     char stream[256 * 1024]{};
     char error[512]{};
     char backend_error[768]{};
     Metrics stats{};
     Bytes reduced_gpu_cap{};
-    bool complete{};
+    bool complete{}, unavailable{};
 };
 static_assert(std::is_trivially_copyable_v<Channel>);
 
@@ -108,7 +114,7 @@ struct Observation {
     bool expired{};
 };
 int supervise(const Launch&, std::stop_token, Bytes* reduced_gpu_cap = nullptr, Observation* trial = nullptr,
-              bool console_owned = false);
+              bool console_owned = false, bool* unavailable = nullptr);
 int serve(std::wstring_view, void (*adapter)(Channel&));
 std::string digest(HANDLE file, const std::function<bool()>& abort = {});
 std::string sha256(std::string_view);

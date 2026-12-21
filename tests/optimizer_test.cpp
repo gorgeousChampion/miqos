@@ -148,6 +148,48 @@ void cache_and_capacity() {
     CHECK(g.space().candidates.empty());
 }
 
+void memory_strategies() {
+    Fixture f;
+    for (auto& b : f.engines.backends) b.tune_loading = true;
+    auto space = f.space();
+    CHECK(space.candidates.size() >= 2);
+    auto& first = space.candidates[0];
+    auto& alt = space.candidates[1];
+    CHECK(first.settings.loading == Loading::copy && alt.settings.loading == Loading::mapped);
+    CHECK(first.plan.key == alt.plan.key && search(space, Mode::instant, {}).selected == 0);
+    first.samples.assign(3, sample(120));
+    alt.samples.assign(3, sample(90));
+    CHECK(search(space, Mode::instant, {}).selected == 1);
+    alt.samples[0].output_hash[0] = 'b';
+    CHECK(search(space, Mode::instant, {}).selected == 0);
+    alt.samples[0] = sample(90);
+    alt.failed = true;
+    CHECK(search(space, Mode::instant, {}).selected == 0);
+    auto p = first.plan;
+    CHECK(!loading_need(p, Loading::pageable));
+    CHECK(!lock_allowed(1,0,mib,2*mib) && !lock_allowed(mib,mib,mib,8*mib));
+    CHECK(!lock_allowed(mib,33*mib,4*mib,8*mib) && lock_allowed(mib,mib,4*mib,8*mib));
+    p.target = Target::cuda;
+    p.key.luid = 1;
+    CHECK(loading_need(p, Loading::pageable));
+    p.file_bytes = 64*mib+1;
+    p.costs.host_weights = 4*mib;
+    p.allocation = *p.costs.allocation(1);
+    const auto view = loading_need(p, Loading::mapped);
+    CHECK(view && view->host_bytes == p.allocation.host_bytes + 60*mib + 65536);
+    CHECK(view->non_local_bytes == p.allocation.non_local_bytes && view->local_bytes == p.allocation.local_bytes);
+    p.allocation.host_bytes = view->host_bytes + mib;
+    CHECK(loading_need(p, Loading::mapped)->host_bytes == p.allocation.host_bytes);
+    p.file_bytes = UINT64_MAX;
+    CHECK(!loading_need(p, Loading::mapped));
+    p.file_bytes.reset();
+    CHECK(!loading_need(p, Loading::mapped));
+    p.target = Target::vulkan;
+    CHECK(!loading_need(p, Loading::pageable));
+    f.hw.ram.available_bytes = mib;
+    CHECK(f.space().candidates.empty());
+}
+
 void forecasts() {
     Fixture f;
     f.hw.cpu.physical_cores = 18;
@@ -402,6 +444,7 @@ int main() {
     try {
         generation();
         cache_and_capacity();
+        memory_strategies();
         forecasts();
         search_policy();
         evidence();

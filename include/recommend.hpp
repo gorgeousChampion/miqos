@@ -83,7 +83,7 @@ struct Backend {
     bool requires_avx2_fma = true;
     std::vector<std::string> tokenizers;
     std::optional<Bytes> dependency_download;
-    bool tune_batch{}, tune_flash{};
+    bool tune_batch{}, tune_flash{}, tune_loading{};
 };
 
 struct Footprint {
