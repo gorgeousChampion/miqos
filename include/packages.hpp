@@ -26,6 +26,11 @@ struct Package {
 [[nodiscard]] std::span<const Package> packages();
 [[nodiscard]] const Package* package(Target target);
 
+// Discovery evidence only. Neither a driver file nor Vulkan enumeration
+// attests to successful kernel execution.
+[[nodiscard]] bool unique_device(const GpuProfile&, const GpuInfo&);
+[[nodiscard]] std::vector<Acceleration> cuda_candidates(const GpuProfile&, bool driver_present);
+
 enum class Presence { missing, invalid, present };
 struct Installation {
     Presence state = Presence::missing;

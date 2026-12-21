@@ -594,32 +594,37 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
     }
     std::vector<Acceleration> proof;
     if (r.limits.gpu.cap_bytes && r.limits.ram.cap_bytes) {
-        if (allow_vk) proof = probe_vulkan(hw.gpu);
+        if (allow_vk) {
+            proof = probe_vulkan(hw.gpu);
+            std::erase_if(proof, [&](const auto& a) {
+                return std::none_of(hw.gpu.adapters.begin(), hw.gpu.adapters.end(), [&](const auto& gpu) {
+                    return gpu.adapter_luid == a.luid && unique_device(hw.gpu, gpu);
+                });
+            });
+            if (proof.empty() && (o.details || r.require_gpu))
+                std::cerr << "Vulkan needs a unique discrete PCI device, Vulkan 1.2 compute and 16-bit storage.\n";
+        }
         if (allow_cuda) {
-            if (cuda_driver_present()) {
-                for (const auto& gpu : hw.gpu.adapters) {
-                    if (gpu.vendor_id != 0x10de || gpu.physical_adapter_count != 1u) continue;
-                    proof.push_back({gpu.adapter_luid, gpu.vendor_id, Target::cuda, Support::experimental,
-                                     "NVIDIA adapter and CUDA driver present; worker checks CUDA PCI identity", {}});
-                    // Development evidence, not a driver/kernel guarantee. The worker
-                    // still verifies the locked modules, PCI identity and cache logs.
-                    if (gpu.device_id == 0x28e0 && model.info.architecture == "qwen2")
-                        for (const auto& backend : registry.backends) {
-                            if (backend.target != Target::cuda) continue;
-                            for (const auto& method : backend.techniques) {
-                                const auto& pair = *profile(method.pair);
-                                proof.back().techniques.push_back({"b13361", std::string(pair.method),
-                                                                   std::string(pair.label), "qwen2"});
-                            }
+            const bool driver = cuda_driver_present();
+            auto candidates = cuda_candidates(hw.gpu, driver);
+            if (candidates.empty() && (o.details || r.require_gpu))
+                std::cerr << (driver ? "CUDA needs a unique discrete NVIDIA PCI device.\n" :
+                                        "CUDA system driver missing. Check the NVIDIA installation.\n");
+            for (auto& a : candidates) {
+                // 017 evidence is device and architecture specific. The
+                // planner additionally checks geometry, context and consent.
+                const auto gpu = std::find_if(hw.gpu.adapters.begin(), hw.gpu.adapters.end(),
+                    [&](const auto& g) { return g.adapter_luid == a.luid; });
+                if (gpu->device_id == 0x28e0 && model.info.architecture == "qwen2")
+                    for (const auto& backend : registry.backends) if (backend.target == Target::cuda)
+                        for (const auto& method : backend.techniques) {
+                            const auto& pair = *profile(method.pair);
+                            a.techniques.push_back({backend.revision, std::string(pair.method),
+                                                    std::string(pair.label), "qwen2"});
                         }
-                }
+                proof.push_back(std::move(a));
             }
         }
-        std::erase_if(proof, [&](const auto& a) {
-            return std::none_of(hw.gpu.adapters.begin(), hw.gpu.adapters.end(), [&](const auto& gpu) {
-                return gpu.adapter_luid == a.luid && gpu.kind == GpuKind::discrete && !gpu.pci_address.empty();
-            });
-        });
     }
     auto prepare = [&](const HardwareProfile& current, const Plan& p, const planning::Request& policy, optimization::Loading loading) {
         const auto budgets = budget_resources(current, policy.limits);

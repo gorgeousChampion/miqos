@@ -259,6 +259,19 @@ void cuda_capability() {
     c.r.require_gpu = true;
     auto nvidia = add_gpu(c.h);
     auto amd = add_gpu(c.h, 0x1002);
+    auto& hw = c.h.gpu;
+    hw.adapters[0].pci_address = "01:00.0";
+    hw.adapters[1].pci_address = "02:00.0";
+    CHECK(cuda_candidates(hw, false).empty());
+    const auto detected = cuda_candidates(hw, true);
+    CHECK(detected.size() == 1 && detected.front().luid == nvidia.luid &&
+          detected.front().status == Support::experimental && detected.front().techniques.empty());
+    hw.adapters[1].pci_address = "01:00.0";
+    CHECK(cuda_candidates(hw, true).empty());
+    hw.adapters[1].pci_address = "02:00.0";
+    hw.discovery_complete = false;
+    CHECK(cuda_candidates(hw, true).empty());
+    hw.discovery_complete = true;
     nvidia.target = Target::cuda;
     amd.target = Target::cuda;
     c.devices.push_back(amd);
@@ -454,6 +467,7 @@ void ordering_and_evidence() {
     ext.parameters = cpu.parameters;
     ext.download = 100 * mib;
     ext.license_reviewed = true;
+    ext.quality_reviewed = true;
     ext.status = Support::experimental;
     ext.evidence = "synthetic placement";
     ext.footprint = cpu.costs;
@@ -462,6 +476,13 @@ void ordering_and_evidence() {
     CHECK(c.best().target == Target::cpu);
     registry.calibration.push_back({ext.key, 5, 10, 55, cpu.allocation, "synthetic comparison"});
     CHECK(c.best().key.backend == "Strata");
+    CHECK(explain(c.best(), c.r, false).find("External recommendation only") != std::string::npos);
+    entry.quality_reviewed = false;
+    CHECK(c.best().target == Target::cpu);
+    entry.quality_reviewed = true;
+    registry.backends.back().research_only = true;
+    CHECK(c.best().target == Target::cpu);
+    registry.backends.back().research_only = false;
     CHECK(c.best().measured->trials == 5);
     // Hold threads constant. The lower first-token latency wins for an
     // interactive request, even though the entire job takes longer.

@@ -5,4 +5,4 @@
 Use build/m6d4. Only existing Stories, Qwen and OLMoE approved for smoke,
 7168 MiB RAM / 5632 MiB GPU ceilings. No settings changes, locks or push.
 Stop before 6E.
-Release catalog 4/4 including Stories, incomplete package and same-size tamper. Passive inventory found all three DLL sets. Next refine eligibility, explanations, external evidence and failure recovery.
+829fa12 catalog. Release choice 5/5 including optimizer policy, integration, Qwen planning, external recommendation and rejection paths. Next guarded worker initialization fallback, synthetic recovery tests, full suites and bounded smoke.

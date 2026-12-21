@@ -1,4 +1,5 @@
 #include "optimizer.hpp"
+#include "packages.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -176,7 +177,10 @@ Forecast predict(const HardwareProfile& h, const Plan& p, Work w) {
         f.prompt = pipeline + (f.inputs / 128) * prefill(128);
         if (f.inputs % 128) f.prompt += prefill(f.inputs % 128);
     }
-    f.init = 60 + (gpu ? 200 : 0) + double(p.dependency_download.value_or(0)) / 1e6;
+    // Hashing reads the required installed DLLs. Compressed archive
+    // size has no bearing on the work done by an isolated launch.
+    const auto* pkg = package(p.target);
+    f.init = 60 + (gpu ? 200 : 0) + (pkg ? double(pkg->installed()) / 1e6 : 0.);
     f.load = 10 + weights / 2e6 + double(m.device_weights) / (cuda ? 10e6 : 6e6);
     f.setup = 5 + (double(m.host_cache) + double(m.device_cache)) / 8e6;
     const double cold = f.init + f.load + f.setup;
@@ -233,6 +237,7 @@ Space generate(const HardwareProfile& h, const Model& model, const Request& r, c
             query.preferred_context = 0;
             auto report = recommend(h, {&model, 1}, query, registry, proof, [&](const Plan& p) {
                 const auto& k = p.key;
+                if (p.target == Target::external) return; // recommendation only
                 if (r.experimental_moe && (!p.moe || !p.routing || p.advanced || k.build != "b13361" ||
                     (p.target != Target::cpu && p.target != Target::cuda))) { ++space.excluded; return; }
                 if (r.priority == Priority::quality && p.advanced) { ++space.excluded; return; }
@@ -346,6 +351,9 @@ void diversify(Space& space) {
             }
         }
     };
+    // Give each eligible API a chance before perturbing the incumbent.
+    // This preserves the Quick/Deep launch limits and cost gate.
+    include([](const Key& k) { return k.backend; });
     // Keep the copy incumbent first. Compare its loading variants inside
     // the existing trial limits, without expanding the placement product.
     for (auto mode : {Loading::mapped, Loading::pageable}) {

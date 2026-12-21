@@ -1,4 +1,5 @@
 #include "packages.hpp"
+#include <algorithm>
 #define NOMINMAX
 #include <windows.h>
 
@@ -62,6 +63,24 @@ std::span<const Package> packages() { return catalog; }
 const Package* package(Target target) {
     for (const auto& p : catalog) if (p.target == target) return &p;
     return nullptr;
+}
+
+bool unique_device(const GpuProfile& hw, const GpuInfo& gpu) {
+    if (!hw.discovery_complete || gpu.kind != GpuKind::discrete ||
+        gpu.physical_adapter_count != 1u || gpu.pci_address.empty()) return false;
+    return std::count_if(hw.adapters.begin(), hw.adapters.end(), [&](const auto& other) {
+        return other.adapter_luid == gpu.adapter_luid || other.pci_address == gpu.pci_address;
+    }) == 1;
+}
+
+std::vector<Acceleration> cuda_candidates(const GpuProfile& hw, bool driver_present) {
+    std::vector<Acceleration> result;
+    if (driver_present) for (const auto& gpu : hw.adapters) {
+        if (gpu.vendor_id != 0x10de || !unique_device(hw, gpu)) continue;
+        result.push_back({gpu.adapter_luid, gpu.vendor_id, Target::cuda, Support::experimental,
+                          "NVIDIA adapter and system driver file detected. Worker must confirm device and kernels", {}});
+    }
+    return result;
 }
 
 Installation inspect_package(const Package& p, const std::filesystem::path& dir) {

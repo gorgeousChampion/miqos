@@ -547,3 +547,14 @@ must still retain verified handles before loading any module. CPU can reuse
 the identical base files from either package. Show required DLL bytes separately
 from archive sizes and planning reserves. No engine install or driver probing
 on the passive inventory path. Revisit file lists and costs on every ABI update.
+
+## 6D.4 Selection and recommendations
+
+Use the installed DLL footprint as the startup verification proxy, since
+each isolated worker hashes those bytes. Keep existing inference, context,
+power and cost gates. Give distinct eligible APIs a place ahead of loading
+variants in the bounded trial prefix. No permanent preference. Discovery
+remains experimental even on a previously measured device. External
+recommendations require reviewed task quality and matched repeated evidence
+in addition to license and resource checks. Research records never rank.
+An external plan cannot enter worker search. Revisit estimates with 6F data.

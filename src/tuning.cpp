@@ -77,7 +77,25 @@ void explain_search(const opt::Space& space, const opt::Decision& result, double
     if (opt::baseline(c.plan).flash) std::cout << "Flash Attention required by the value cache.\n";
     else if (c.settings.flash) std::cout << "Using Flash Attention after matching the reference output.\n";
     if (c.settings.affinity) std::cout << "Using a measured subset of CPU cores.\n";
+    std::cout << "Backend choice " << c.plan.key.backend << ". ";
+    if (result.selected && result.observed)
+        std::cout << "Comparable trials cleared the improvement threshold.\n";
+    else if (result.observed)
+        std::cout << "No measured alternative cleared the improvement threshold.\n";
+    else
+        std::cout << "Best estimated fit for " << opt::objective(space.goal)
+                  << " within the available memory and core limits.\n";
     if (!details) return;
+    std::vector<std::string> seen{c.plan.key.backend};
+    for (const auto& other : space.candidates) {
+        const auto& id = other.plan.key.backend;
+        if (std::find(seen.begin(), seen.end(), id) != seen.end()) continue;
+        seen.push_back(id);
+        std::cout << "Alternative " << id << ". ";
+        if (other.failed) std::cout << "Leading configuration failed eligibility or execution checks.\n";
+        else if (!result.observed) std::cout << "No verified advantage over the initial estimate.\n";
+        else std::cout << "No qualifying improvement over the selected configuration.\n";
+    }
     std::cout << "Optimizer generated=" << space.generated << " hard_rejected=" << space.excluded
               << " retained=" << space.candidates.size() << " attempts=" << result.attempts
               << " evaluated=" << result.evaluated << " reused=" << result.reused

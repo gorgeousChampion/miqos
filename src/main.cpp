@@ -2,6 +2,7 @@
 #include "inspect_cli.hpp"
 #include "recommend.hpp"
 #include "execution.hpp"
+#include "packages.hpp"
 #include <algorithm>
 #include <limits>
 #include <string_view>
@@ -582,15 +583,8 @@ static int show_recommendations(const Command& command, const HardwareProfile& h
         std::any_of(budgets.options.begin(), budgets.options.end(),
                     [](const auto& gpu) { return gpu.memory.allowed_bytes > 0; })) {
         acceleration = planning::probe_vulkan(hardware.gpu);
-        if (std::all_of(models.begin(), models.end(), [](const auto& m) { return m.info.experts.has_value(); })
-            && planning::cuda_driver_present()) {
-            for (const auto& gpu : hardware.gpu.adapters) {
-                if (gpu.vendor_id == 0x10de && gpu.physical_adapter_count == 1u &&
-                    gpu.kind == GpuKind::discrete && !gpu.pci_address.empty())
-                    acceleration.push_back({gpu.adapter_luid, gpu.vendor_id, planning::Target::cuda,
-                        planning::Support::experimental, "NVIDIA adapter and driver file only. Kernels untested", {}});
-            }
-        }
+        for (auto& a : planning::cuda_candidates(hardware.gpu, planning::cuda_driver_present()))
+            acceleration.push_back(std::move(a));
     }
     const auto report = planning::recommend(hardware, models, command.request,
                                             planning::default_registry(), acceleration);

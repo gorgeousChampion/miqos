@@ -84,6 +84,8 @@ struct Backend {
     std::vector<std::string> tokenizers;
     std::optional<Bytes> dependency_download;
     bool tune_batch{}, tune_flash{}, tune_loading{};
+    bool research_only{}; // never recommend or execute
+
 };
 
 struct Footprint {
@@ -133,7 +135,7 @@ struct ExternalProfile {
     std::optional<Bytes> download;
     std::optional<Footprint> footprint;
     Support status = Support::unknown;
-    bool license_reviewed = false, advanced = false, moe = false;
+    bool license_reviewed = false, advanced = false, moe = false, quality_reviewed = false;
 };
 
 struct Registry {

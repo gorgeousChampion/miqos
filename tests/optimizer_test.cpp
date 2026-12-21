@@ -208,6 +208,16 @@ void forecasts() {
     auto cu = vk;
     cu.target = Target::cuda;
     f.proof = {vk, cu};
+    // Loading variants must not crowd a different API out of the
+    // bounded calibration prefix.
+    for (auto& engine : f.engines.backends) engine.tune_loading = true;
+    f.r.require_gpu = false;
+    auto all = f.space(Goal::first);
+    CHECK(all.candidates.size() >= 3);
+    for (auto target : {Target::cpu, Target::cuda, Target::vulkan})
+        CHECK(std::any_of(all.candidates.begin(), all.candidates.begin()+3,
+                          [=](const auto& c) { return c.plan.target == target; }));
+    f.r.require_gpu = true;
     auto gpu = f.space(Goal::first);
     CHECK(gpu.candidates.size() >= 3);
     CHECK(gpu.candidates[0].plan.target != gpu.candidates[1].plan.target);

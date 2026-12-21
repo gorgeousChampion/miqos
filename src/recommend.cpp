@@ -313,7 +313,7 @@ struct Search {
     }
 
     void external(const Backend& engine) {
-        if (request.fixed_cache || engine.status == Support::unsupported)
+        if (request.fixed_cache || engine.research_only || engine.status == Support::unsupported)
             return reject(engine.id, "This backend is disabled.", Support::unsupported);
         bool found = false;
         for (const auto& e : registry.external) {
@@ -326,7 +326,7 @@ struct Search {
                 (request.require_gpu && !k.luid) || (e.advanced && !request.advanced)) continue;
             found = true;
             const auto subject = engine.id + " / " + e.model;
-            if (!usable(e.status) || e.evidence.empty() || k.build.empty() || k.model_revision.empty() ||
+            if (!e.quality_reviewed || !observation(k) || !usable(e.status) || e.evidence.empty() || k.build.empty() || k.model_revision.empty() ||
                 e.model.empty() || e.architecture.empty() || e.quantization.empty() ||
                 !e.bits || e.bits < request.min_weight_bits || !e.parameters || !e.license_reviewed ||
                 !e.download || !e.footprint || k.cache.empty() || k.technique.empty() ||
@@ -334,7 +334,7 @@ struct Search {
                 (!e.moe && k.cpu_expert_layers) || (k.luid && !k.gpu_layers) ||
                 (!k.luid && (k.gpu_layers || k.cache_on_device || k.output_on_device)) || engine.dependency.empty() ||
                 (!engine.revision.empty() && engine.revision != k.build)) {
-                reject(subject, "External pack compatibility, license or cost evidence is incomplete.");
+                reject(subject, "External pack needs matched measurements, quality, license and complete cost evidence.");
                 continue;
             }
             const auto& cost = *e.footprint;
@@ -410,6 +410,10 @@ Report recommend(const HardwareProfile& hardware, std::span<const Model> models,
             const auto layout = detail::analyze(model, request);
             for (const auto& engine : registry.backends) {
                 if (engine.target == Target::external) continue;
+                if (engine.research_only) {
+                    s.reject(engine.id, "Research only. No execution or recommendation.");
+                    continue;
+                }
                 if (engine.requires_avx2_fma && (!cpu.features.avx2 || !cpu.features.fma)) {
                     s.reject(engine.id, "This Windows build profile requires AVX2 and FMA.", Support::unsupported);
                     continue;

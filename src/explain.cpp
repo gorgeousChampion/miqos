@@ -18,6 +18,8 @@ std::string explain(const Plan& p, const Request& request, bool technical, bool 
     std::ostringstream out;
     out << p.model << " (" << p.quantization << ") with " << k.backend << '\n';
     out << p.evidence << '\n';
+    if (p.target == Target::external)
+        out << "External recommendation only. Miqos cannot install or launch this application.\n";
     if (optimized)
         out << "The selected model, minimum context and resource reservations are preserved.\n";
     else if (request.priority == Priority::quality)
