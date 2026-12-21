@@ -34,6 +34,8 @@ include(CTest)
 if(BUILD_TESTING)
     find_package(Python3 3.11 QUIET COMPONENTS Interpreter)
     if(WIN32 AND Python3_Interpreter_FOUND)
+        add_test(NAME loading.runner COMMAND "${Python3_EXECUTABLE}" -B
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/memory_trials_test.py")
         add_test(NAME moe.runner COMMAND "${Python3_EXECUTABLE}" -B
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/moe_runner_test.py")
         add_test(NAME moe.heldout COMMAND "${Python3_EXECUTABLE}" -B

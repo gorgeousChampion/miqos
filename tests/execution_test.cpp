@@ -31,6 +31,9 @@ int simulated_worker(const wchar_t* number) {
         return 2;
     case 4: Sleep(30000); break;
     case 5: c->written = sizeof(c->stream) + 1; break;
+    case 8: c->unavailable = true; return 1;
+    case 9: c->unavailable = true; emit(*c, "started"); return 1;
+    case 10: strcpy_s(c->error, "Allocation failed"); return 1;
     case 6: c->reduced_gpu_cap = 100 * mib; return 1;
     case 7: c->reduced_gpu_cap = 100 * mib; emit(*c, "started"); return 1;
     }
@@ -250,6 +253,21 @@ void isolation(const wchar_t* file_name) {
     CHECK(supervise(j, {}) != 0); // zero exit without completion is a failure
     j.tokens = 1;
     CHECK(supervise(j, {}) == 0); // launch again after crash and forced termination
+    // The supervisor can authorize one copy replan only for an
+    // unavailable optional capability, never after output or allocation failure.
+    bool unavailable = false;
+    j.tokens = 8;
+    CHECK(supervise(j, {}, nullptr, nullptr, false, &unavailable) && !unavailable);
+    j.settings.loading = optimization::Loading::mapped;
+    CHECK(supervise(j, {}, nullptr, nullptr, false, &unavailable) && unavailable);
+    unavailable = false;
+    for (auto failure : {9u, 10u}) {
+        j.tokens = failure;
+        CHECK(supervise(j, {}, nullptr, nullptr, false, &unavailable) && !unavailable);
+    }
+    j.settings.loading = optimization::Loading::copy;
+    j.tokens = 1;
+    CHECK(supervise(j, {}) == 0);
     j.need = {0, 120 * mib, 0, 1};
     j.offload = 4;
     j.tokens = 6;

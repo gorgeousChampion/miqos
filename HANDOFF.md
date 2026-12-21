@@ -5,4 +5,4 @@
 Use build/m6d3. Only existing Stories, Qwen and OLMoE approved for smoke,
 7168 MiB RAM / 5632 MiB GPU ceilings. No settings changes, locks or push.
 Stop before 6D.4.
-df85199 smoke022: 8 successful rows (4 equal-output pairs) and 3 preflight declines at 5389-5569 MiB free. After review continued only the remaining independent cases through the same manifest and guarded launch function. Original probe and script retained under runs/smoke022. Next improve runner handling of declined preflight, tests and final docs. No more real model experiments.
+df85199 / dbeb681. smoke022 complete, 8 successes, 3 parent declines. All 11 records and logs rechecked offline. No new real trials. Debug guardD and Release guardR each passed 47/47 including preflight, supervisor fallback and runner evidence tests. Next finalize 022, recommendations and roadmap.

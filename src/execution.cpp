@@ -583,7 +583,10 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
         validate(p, policy, o.tokens);
         const auto& k = p.key;
         const auto need = optimization::loading_need(p, loading);
-        check(need && budgets.fits(*need), "Loading mode unsupported or exceeds physical RAM or GPU allowance.");
+        check(need.has_value(), "Loading mode unavailable for this backend or cache.");
+        if (loading == optimization::Loading::mapped)
+            check(budgets.fits(*need), "Full model mapping exceeds live memory allowances. Use copy loading.");
+        else check(budgets.fits(*need), "Parent resource check failed.");
         check(loading != optimization::Loading::mapped || model.info.data_offset % 32 == 0,
               "Unaligned model data cannot be mapped.");
         check(!o.lock_limit || (loading == optimization::Loading::mapped && !o.automatic &&
@@ -660,6 +663,9 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
         return optimize(hw, bounded, o, model, file.get(), registry, proof, prepare, abort, stop);
     auto execute = [&](const HardwareProfile& current, const Plan& p, const planning::Request& policy, Bytes* reduced_cap) {
         auto j = prepare(current, p, policy, o.loading.value_or(optimization::Loading::copy));
+        if (j.settings.loading == optimization::Loading::mapped)
+            std::cout << "Mapping requires room for the whole file. Host bytes required before shared GPU memory = "
+                      << j.need.host_bytes << ".\n";
         std::cout << explain(p, policy, o.details)
                   << "Verifying engine and resources before loading...\n" << std::flush;
         return supervise(j, stop, reduced_cap, nullptr, true);

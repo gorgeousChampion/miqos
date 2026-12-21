@@ -66,6 +66,13 @@ def validate(raw, job, row):
     row["buffers"] = re.findall(r"^.*(?:model|output|compute) buffer size =.*$",raw,re.M)
 
 
+def preflight_refusal(job, code, text):
+    # Only the named parent preflight can be skipped. Worker failures,
+    # resource aborts, changed evidence and unknown exits still stop.
+    return (job["mode"] == "mmap" and code == 1 and text.strip() ==
+            "Unexpected error: Full model mapping exceeds live memory allowances. Use copy loading.")
+
+
 def launch(folder, cfg, job, binding):
     free = v.screen(1024)
     tag = job["ident"] + "-" + str(time.time_ns())
@@ -83,7 +90,9 @@ def launch(folder, cfg, job, binding):
         with b.server(args,PROBE.parent,log,env) as proc:
             row["exit"] = proc.wait(timeout=240)
             row["outer_ms"] = (time.perf_counter()-started)*1000
-        if not row["exit"]:
+        if preflight_refusal(job,row["exit"],log.read_text(encoding="utf8",errors="replace")):
+            row.update(status="declined",error="Insufficient live allowance for full view")
+        elif not row["exit"]:
             row.update(moe.parse(log,job,cfg,cap) if is_moe else kv.parse(log,job,cfg))
             validate(log.read_text(encoding="utf8",errors="replace"),job,row)
             row["status"] = "ok"
@@ -129,7 +138,8 @@ def summarize(rows):
                  "peak_shared","steady_ws","private_mean","steady_local","steady_shared","total_faults",
                  "available_min","unloaded_local","unloaded_shared")})
              for key,group in groups.items()}
-    return dict(groups=stats,pairs=pairs,failed=[r["ident"] for r in rows if r["status"] != "ok"])
+    return dict(groups=stats,pairs=pairs,declined=[r["ident"] for r in rows if r["status"] == "declined"],
+                failed=[r["ident"] for r in rows if r["status"] == "failed"])
 
 
 def run(a):
@@ -158,15 +168,16 @@ def run(a):
             row = launch(folder,cfg,job,binding)
             count += 1
         rows.append(row)
-        if not a.summary and (row["status"] != "ok" or row["end_ac"] != "AC"
-                              or row["metrics"].get("max_deciC",0) >= 800):
+        if not a.summary and (row["status"] not in ("ok","declined") or row["end_ac"] != "AC"
+                              or row.get("metrics",{}).get("max_deciC",0) >= 800):
             print("Stopped on retained result",row["log"],row.get("error",""))
             break
     summary = summarize(rows)
     b.save(folder/"summary.json",summary)
-    print(folder,len(rows),"records,",count,"new,",len(summary["failed"]),"failed")
-    return int(any(r["status"] != "ok" or r["end_ac"] != "AC" or
-                   r["metrics"].get("max_deciC",0) >= 800 for r in rows))
+    print(folder,len(rows),"records,",count,"new,",len(summary["declined"]),"declined,",
+          len(summary["failed"]),"failed")
+    return int(any(r["status"] not in ("ok","declined") or r["end_ac"] != "AC" or
+                   r.get("metrics",{}).get("max_deciC",0) >= 800 for r in rows))
 
 
 if __name__ == "__main__":
