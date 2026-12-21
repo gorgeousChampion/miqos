@@ -217,7 +217,26 @@ void forecasts() {
     for (auto target : {Target::cpu, Target::cuda, Target::vulkan})
         CHECK(std::any_of(all.candidates.begin(), all.candidates.begin()+3,
                           [=](const auto& c) { return c.plan.target == target; }));
+    auto pick = [&](Target target) {
+        return *std::find_if(all.candidates.begin(), all.candidates.end(),
+                             [=](const auto& c) { return c.plan.target == target; });
+    };
+    auto cuda = pick(Target::cuda), cpu = pick(Target::cpu), other = pick(Target::vulkan);
+    CHECK(backend_fallback(cuda, cpu, f.r) && backend_fallback(cuda, other, f.r));
+    CHECK(!backend_fallback(cuda, cuda, f.r));
+    ++other.plan.key.context;
+    CHECK(!backend_fallback(cuda, other, f.r));
+    --other.plan.key.context;
+    other.failed = true;
+    CHECK(!backend_fallback(cuda, other, f.r));
+    cuda.plan.moe = true;
+    CHECK(!backend_fallback(cuda, cpu, f.r));
+    cuda.plan.moe = false;
+    cuda.plan.advanced = true;
+    CHECK(!backend_fallback(cuda, cpu, f.r));
+    cuda.plan.advanced = false;
     f.r.require_gpu = true;
+    CHECK(!backend_fallback(cuda, cpu, f.r));
     auto gpu = f.space(Goal::first);
     CHECK(gpu.candidates.size() >= 3);
     CHECK(gpu.candidates[0].plan.target != gpu.candidates[1].plan.target);

@@ -93,6 +93,8 @@ struct Channel {
     moe::Weight weights[256 * 18 + 3]{};
     char prompt[prompt_limit + 1]{};
     volatile LONG cancel{}, written{};
+    // Set only while loading verified GPU modules or attaching the device.
+    volatile LONG initializing_gpu{};
     volatile LONG load_confirmed{}, pinned_compute{}, pinned_output{}, async_used{};
     volatile LONG flash_confirmed{}, cache_confirmed{};
     char stream[256 * 1024]{};
@@ -114,7 +116,7 @@ struct Observation {
     bool expired{};
 };
 int supervise(const Launch&, std::stop_token, Bytes* reduced_gpu_cap = nullptr, Observation* trial = nullptr,
-              bool console_owned = false, bool* unavailable = nullptr);
+              bool console_owned = false, bool* unavailable = nullptr, bool* gpu_init_failed = nullptr);
 int serve(std::wstring_view, void (*adapter)(Channel&));
 std::string digest(HANDLE file, const std::function<bool()>& abort = {});
 std::string sha256(std::string_view);

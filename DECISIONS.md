@@ -558,3 +558,15 @@ remains experimental even on a previously measured device. External
 recommendations require reviewed task quality and matched repeated evidence
 in addition to license and resource checks. Research records never rank.
 An external plan cannot enter worker search. Revisit estimates with 6F data.
+
+## 6D.4 Recovery boundary
+
+Permit at most one fresh automatic retry for a failed GPU initialization
+after package verification and before guard setup or model loading. Require
+another eligible API, ordinary F16, same context, model and quality status
+or better. Respect GPU-only and fixed-backend constraints. If the original
+GPU budget contracts, try fewer layers first. Never transfer a reduced
+budget to a different API as fresh headroom. Fail closed on tampering,
+unclassified crashes, placement or cache mismatches, cancellation and
+output. Static MoE has no cross-backend quality guarantee. Revisit only
+with new parity and failure isolation evidence.

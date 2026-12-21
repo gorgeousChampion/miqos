@@ -231,6 +231,7 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         space.work.force_calibration = false;
     }
     bool save_enabled = !history.identity.empty();
+    bool incumbent_init_failure = false;
     auto measure = [&](size_t i, double) -> opt::Trial {
         auto& c = list[i];
         auto current = fresh(o, r);
@@ -243,9 +244,15 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         j.trial = true;
         j.settings = c.settings;
         Observation trial{deadline, {}};
-        if (supervise(j, stop, nullptr, &trial, true)) {
+        bool init_failure{};
+        if (supervise(j, stop, nullptr, &trial, true, nullptr, &init_failure)) {
             if (cancelled()) return {{}, opt::Stop::cancelled};
             if (trial.expired) return {{}, opt::Stop::deadline};
+            if (init_failure) {
+                incumbent_init_failure = i == 0;
+                for (auto& other : list)
+                    if (other.plan.target == c.plan.target) other.failed = true;
+            }
             c.failed = true;
             return {{}, opt::Stop::failure};
         }
@@ -269,7 +276,11 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         }
     };
     const auto decision = opt::search(space, mode, {remaining, cancelled, measure, record, elapsed});
-    explain_search(space, decision, elapsed(), o.details);
+    if (list.front().failed && !incumbent_init_failure) {
+        std::cerr << "Reference execution failed. No safe automatic retry.\n";
+        return 1;
+    }
+    if (!incumbent_init_failure) explain_search(space, decision, elapsed(), o.details);
     if (cancelled() || decision.stop == opt::Stop::cancelled) return 1;
     auto current = fresh(o, r);
     // A measured peak can tighten the plan. A high-water mark cannot
@@ -291,6 +302,8 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         if (original.moe && &candidate != &list[decision.selected] &&
             (!decision.observed || &candidate != &list.front() ||
              !opt::can_revert_moe(list[decision.selected], candidate, space.tokens))) return false;
+        if (incumbent_init_failure && (o.fixed_backend || !opt::backend_fallback(list.front(), candidate, r)))
+            return false;
         return !candidate.failed && p.key.cache == original.key.cache && p.key.context == original.key.context &&
                fits(current, r, p, candidate.settings.loading);
     };
@@ -318,9 +331,12 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         }
         selected = it - list.begin();
         ++fallbacks;
-        std::cout << "Conditions changed. Using a freshly checked estimate.\n";
+        if (incumbent_init_failure)
+            std::cerr << "GPU initialization failed during calibration. Switching once to "
+                      << it->plan.key.backend << " after fresh checks.\n";
+        else std::cout << "Conditions changed. Using a freshly checked estimate.\n";
     }
-    bool unavailable = false;
+    bool unavailable = false, gpu_init_failed = false;
     auto launch = [&](const HardwareProfile& profile, const Request& policy, const opt::Candidate& c, Bytes* reduced) {
         auto j = prepare(profile, c.plan, policy, c.settings.loading);
         j.settings = c.settings;
@@ -346,7 +362,7 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
             std::cout << '\n';
         }
         std::cout << "Verifying engine and resources before loading...\n" << std::flush;
-        return cancelled() ? 1 : supervise(j, stop, reduced, nullptr, true, &unavailable);
+        return cancelled() ? 1 : supervise(j, stop, reduced, nullptr, true, &unavailable, &gpu_init_failed);
     };
     const auto& chosen = list[selected];
     Bytes reduced{};
@@ -360,7 +376,22 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
             return launch(current, r, base, nullptr);
         }
     }
-    if (!code || !reduced || fallbacks || chosen.plan.moe || cancelled()) return code;
+    if (!code || fallbacks || chosen.plan.moe || cancelled()) return code;
+    auto switch_backend = [&](bool cpu_only) {
+        if (o.fixed_backend || cancelled()) return code;
+        current = fresh(o, r);
+        for (const auto& c : list) {
+            if ((cpu_only && c.plan.key.luid) || !opt::backend_fallback(chosen, c, r) || !matches(c)) continue;
+            ++fallbacks;
+            std::cerr << "Switching once from " << chosen.plan.key.backend << " to " << c.plan.key.backend
+                      << " after fresh resource checks. Context and F16 precision preserved.\n";
+            return launch(current, r, c, nullptr);
+        }
+        std::cerr << "No eligible alternate backend. Check drivers, package files and free memory.\n";
+        return code;
+    };
+    if (gpu_init_failed) return switch_backend(false);
+    if (!reduced) return code;
     auto retry = r;
     retry.require_gpu = true;
     retry.fixed_cache = profile(chosen.plan.key.cache, chosen.plan.key.technique)->id;
@@ -376,6 +407,6 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
         std::cerr << "GPU allowance fell before loading. Retrying once with fewer GPU blocks.\n";
         return launch(current, retry, c, nullptr);
     }
-    return code;
+    return switch_backend(true);
 }
 } // namespace miqos::execution

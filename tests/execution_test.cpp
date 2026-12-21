@@ -34,6 +34,11 @@ int simulated_worker(const wchar_t* number) {
     case 8: c->unavailable = true; return 1;
     case 9: c->unavailable = true; emit(*c, "started"); return 1;
     case 10: strcpy_s(c->error, "Allocation failed"); return 1;
+    case 11: case 12: case 13:
+        InterlockedExchange(&c->initializing_gpu, 1);
+        if (c->job.tokens == 12) ExitProcess(EXCEPTION_ACCESS_VIOLATION);
+        if (c->job.tokens == 13) emit(*c, "started");
+        return 1;
     case 6: c->reduced_gpu_cap = 100 * mib; return 1;
     case 7: c->reduced_gpu_cap = 100 * mib; emit(*c, "started"); return 1;
     }
@@ -270,6 +275,12 @@ void isolation(const wchar_t* file_name) {
     CHECK(supervise(j, {}) == 0);
     j.need = {0, 120 * mib, 0, 1};
     j.offload = 4;
+    bool init_failure = false;
+    for (auto failure : {11u, 12u, 13u, 2u, 10u}) {
+        j.tokens = failure;
+        CHECK(supervise(j, {}, nullptr, nullptr, false, nullptr, &init_failure));
+        CHECK(init_failure == (failure == 11 || failure == 12));
+    }
     j.tokens = 6;
     Bytes reduced{};
     CHECK(supervise(j, {}, &reduced) && reduced == 100 * mib);

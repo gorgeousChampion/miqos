@@ -202,7 +202,8 @@ void emit(Channel& c, std::string_view piece) {
 }
 
 int supervise(const Launch& j, std::stop_token stop, Bytes* reduced_gpu_cap, Observation* trial, bool console_owned,
-              bool* unavailable) {
+              bool* unavailable, bool* gpu_init_failed) {
+    if (gpu_init_failed) *gpu_init_failed = false;
     std::optional<Console> console;
     if (!console_owned) console.emplace();
     const auto started = steady_clock::now();
@@ -302,6 +303,13 @@ int supervise(const Launch& j, std::stop_token stop, Bytes* reduced_gpu_cap, Obs
     DWORD code{};
     check(GetExitCodeProcess(process.get(), &code), "Cannot check worker exit.");
     if (code || !c.complete || stopping || cancelled(c)) {
+        // No retry for integrity failures, runtime pressure, partial
+        // output, placement errors or a crash outside GPU initialization.
+        if (gpu_init_failed && j.need.luid && !c.complete && !offset && !stopping &&
+            !cancelled(c) && !stop.stop_requested() && !InterlockedCompareExchange(&interrupted, 0, 0) &&
+            InterlockedCompareExchange(&c.initializing_gpu, 0, 0) == 1 &&
+            (code == 1 || code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_ILLEGAL_INSTRUCTION))
+            *gpu_init_failed = true;
         if (unavailable && code == 1 && !c.complete && !offset && !stopping && !cancelled(c) &&
             !stop.stop_requested() && j.settings.loading != optimization::Loading::copy && c.unavailable)
             *unavailable = true;

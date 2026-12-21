@@ -373,6 +373,24 @@ void diversify(Space& space) {
     });
 }
 
+bool backend_fallback(const Candidate& failed, const Candidate& alternate, const Request& r) {
+    // Both plans must come from this same single-model search. A device
+    // failure cannot authorize a new quality trade or an external program.
+    const auto& a = failed.plan;
+    const auto& b = alternate.plan;
+    const auto pair = profile(a.key.cache, a.key.technique);
+    return a.key.luid && !a.moe && !b.moe && !a.advanced && !b.advanced && !alternate.failed &&
+        a.target != b.target && package(a.target) && package(b.target) &&
+        a.key.build == b.key.build && a.key.model_revision == b.key.model_revision &&
+        a.architecture == b.architecture && a.quantization == b.quantization &&
+        a.key.context == b.key.context && a.key.sequences == b.key.sequences &&
+        a.key.task == b.key.task && a.key.cache == b.key.cache && a.key.technique == b.key.technique &&
+        pair && pair->id == Cache::f16 && r.permits(Cache::f16) && (!r.require_gpu || b.key.luid) &&
+        (b.status == Support::validated || (!r.validated_only && a.status == Support::experimental &&
+                                           b.status == Support::experimental)) &&
+        alternate.settings == baseline(b);
+}
+
 double cost(const Candidate& c, const Sample& s, Goal goal) {
     return combine(goal, c.plan, s.decode_ms / std::max(1u, s.output - 1), s.first_ms, s.total_ms, s.prompt_ms / std::max(1u, s.input));
 }

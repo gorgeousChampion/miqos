@@ -82,6 +82,8 @@ struct Space {
 };
 Forecast predict(const HardwareProfile&, const Plan&, Work);
 void diversify(Space&);
+[[nodiscard]] bool backend_fallback(const Candidate& failed, const Candidate& alternate,
+                                    const Request& request);
 Space generate(const HardwareProfile&, const Model&, const Request&, const Registry&,
                std::span<const Acceleration>, Goal, Work);
 

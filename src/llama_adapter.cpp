@@ -516,7 +516,7 @@ void run_llama(Channel& c) {
 #ifdef MIQOS_PROBE
     const auto modules = probe::now();
 #endif
-    Api api(j);
+    Api api(j, &c.initializing_gpu);
 #ifdef MIQOS_PROBE
     c.trace.verify = api.verify_ms;
     c.trace.modules = probe::now() - modules;
@@ -592,8 +592,10 @@ void run_llama(Channel& c) {
     const auto init = probe::now();
     c.trace.identity = init - identity;
 #endif
+    if (j.need.luid) InterlockedExchange(&c.initializing_gpu, 1);
     auto device = j.need.luid ? api.select(pci) : nullptr;
     api.llama_backend_init();
+    InterlockedExchange(&c.initializing_gpu, 0);
     struct Backend {
         Api& api;
         ~Backend() { api.llama_backend_free(); }

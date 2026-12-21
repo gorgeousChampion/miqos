@@ -5,4 +5,4 @@
 Use build/m6d4. Only existing Stories, Qwen and OLMoE approved for smoke,
 7168 MiB RAM / 5632 MiB GPU ceilings. No settings changes, locks or push.
 Stop before 6E.
-829fa12 catalog. Release choice 5/5 including optimizer policy, integration, Qwen planning, external recommendation and rejection paths. Next guarded worker initialization fallback, synthetic recovery tests, full suites and bounded smoke.
+829fa12 / 5be9b4a. Debug recoveryD and Release recoveryR each passed 48/48, including GPU initialization crash classification and fallback eligibility. Next bounded Release Stories automatic selection, idle probe, review and docs.

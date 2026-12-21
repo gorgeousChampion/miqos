@@ -55,14 +55,23 @@ struct Modules {
             "Engine DLL SHA-256 mismatch or unsafe path.");
         return file;
     }
-    HMODULE load(const wchar_t* name) const {
+    HMODULE load(const wchar_t* name, volatile LONG* phase) const {
         require(!GetModuleHandleW(name), "Preloaded engine DLL.");
         const auto path = dir / name;
+        if (phase) InterlockedExchange(phase, 1);
         auto h = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        require(h != nullptr, "Cannot load the verified library or a system dependency.");
+        if (!h) {
+            const auto error = GetLastError();
+            if (phase && error != ERROR_MOD_NOT_FOUND && error != ERROR_PROC_NOT_FOUND &&
+                error != ERROR_DLL_INIT_FAILED && error != ERROR_BAD_EXE_FORMAT)
+                InterlockedExchange(phase, 0);
+            throw std::runtime_error("Cannot load verified module or dependency (Win32 " +
+                                     std::to_string(error) + ").");
+        }
+        if (phase) InterlockedExchange(phase, 0);
         return h;
     }
-    explicit Modules(const Job& j) : dir(j.directory) {
+    explicit Modules(const Job& j, volatile LONG* initializing) : dir(j.directory) {
         require(dir.is_absolute() && dir == fs::canonical(dir), "Engine directory changed.");
         locks.push_back(own(CreateFileW(dir.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr)));
@@ -83,8 +92,10 @@ struct Modules {
 #ifdef MIQOS_PROBE
         verify_ms = probe::now() - verify_start;
 #endif
+        bool past_cpu = false;
         for (const auto& a : selected->modules) {
-            auto h = load(a.name);
+            auto h = load(a.name, past_cpu && a.role != Module::engine ? initializing : nullptr);
+            if (a.role == Module::cpu) past_cpu = true;
             switch (a.role) {
             case Module::dependency: break;
             case Module::base: base = h; break;
@@ -98,7 +109,7 @@ struct Modules {
 };
 
 struct Api : Modules {
-    explicit Api(const Job& j) : Modules(j) {}
+    explicit Api(const Job& j, volatile LONG* initializing = nullptr) : Modules(j, initializing) {}
 #define ENTRY(module, fn) decltype(&::fn) fn = symbol<decltype(&::fn)>(module, #fn)
     ENTRY(base, ggml_backend_dev_get_props);
     ENTRY(base, ggml_backend_cpu_buffer_type);
