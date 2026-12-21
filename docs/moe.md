@@ -97,7 +97,7 @@ verified packages lazily.
 | `--override-tensor`, `--cpu-moe`, `--n-cpu-moe N` | [Parser](https://github.com/ggml-org/llama.cpp/blob/b13361/common/arg.cpp#L2633-L2654) and [helper](https://github.com/ggml-org/llama.cpp/blob/b13361/common/common.h#L1181-L1198) create regex/CPU buffer overrides for all routed projections or blocks 0 through N−1 | Static placement descriptors for covered packed projections. Shared and router tensors follow block placement. No arbitrary expert slices |
 | `tensor_buft_overrides` | [Null-terminated array](https://github.com/ggml-org/llama.cpp/blob/b13361/common/common.cpp#L1592-L1597) and [first matching regex](https://github.com/ggml-org/llama.cpp/blob/b13361/src/llama-model-loader.cpp#L1285-L1320). CPU placement can select a compatible buffer | `static_placement` produces anchored, fixed patterns for the overlapping GPU blocks. The worker checks override limits, owns strings and sentinel, binds verified handles and checks actual weight buffers |
 | `main_gpu`, `split_mode`, `tensor_split` | [Modes](https://github.com/ggml-org/llama.cpp/blob/b13361/include/llama.h#L202-L224) include single GPU, layer, row and tensor splits. Relative device proportions cannot select individual packed experts | Single-device scenario only, no pooling GPUs |
-| Mapping, locking, lazy loading | Load modes expose mmap, mlock, combined and direct I/O choices. Exports cannot establish permission or physical residency | Copy scenario follows the existing worker with load mode NONE, lazy OFF and CUDA `no_host`. Mapping comparison only. No locking, fault-driven fit or lazy weight credit |
+| Mapping, locking, lazy loading | Load modes expose mmap, mlock, combined and direct I/O choices. Exports cannot establish permission or physical residency | Copy remains the incumbent with lazy OFF and CUDA `no_host`. [022](benchmarks/022-memory.md) adds guarded mapping and a separate bounded opt-in Windows lock. No paging or lazy weight credit |
 | Split files | Separate model-load entry point for split lists | No worker binding. The existing worker locks one file |
 | `--moe-cache-mib` | [Experimental context fields](https://github.com/ggml-org/llama.cpp/blob/b13361/include/llama.h#L410-L411) set device bytes and CPU share of misses. [Common translation](https://github.com/ggml-org/llama.cpp/blob/b13361/common/common.cpp#L1651-L1652) is separate from tensor placement | Disabled. Residency, eviction, Windows backend support, fallback and quality remain unverified. No dynamic expert management in Miqos |
 
@@ -148,11 +148,13 @@ RAM. The copy commit envelope is A+B+S including possible WDDM backing.
 An optional commit limit excludes candidates independently. Generic
 recommendations warn if that envelope would breach the current worker's
 RAM cap. Available system commit still requires a live check.
-A hypothetical whole-file mapping reserves virtual file length. If all
+In the analytical comparison a whole-file mapping reserves virtual file length. If all
 CPU weights are file-backed, subtract those bytes once from private
 commit, retaining the same physical requirement. Page granularity,
 driver copies, pinning and OS working set are uncertain. No extra
-pagefile or cache-hit capacity is assumed.
+pagefile or cache-hit capacity is assumed. The execution guard is stricter. It
+charges the whole rounded file in place of the CPU weights for physical
+RAM and retains the original copy commit bound.
 
 ## Work model and uncertainty
 

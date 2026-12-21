@@ -13,6 +13,20 @@ enables automatic selection within those restrictions. Quick and Deep
 skip new trials by default. Provide the expected number of identical
 requests to assess whether protected reuse can justify a comparison.
 
+## Loading and transfers
+
+Ordinary copy loading remains the default without qualifying measurements.
+Use `--memory copy` to exclude loading alternatives. With a fixed b13361
+CPU or CUDA backend and F16 cache, `--memory mmap` requests the entire
+read-only file view. With CUDA, `--memory pageable` instead uses copy
+loading and disables the backend's pinned host staging in that worker.
+These manual requests fail if unavailable. An explicitly requested
+`--lock-mib N` with manual mmap authorizes locking only the whole view
+up to N MiB (1 to 32) inside the existing working-set allowance.
+A declined lock leaves the mapping unlocked. Automatic tuning never
+locks memory. See [022](benchmarks/022-memory.md) for controls,
+limitations and reproducible measurements.
+
 ## Acquire and build
 
 With download consent, run `./scripts/fetch-llama.ps1` from the checkout.

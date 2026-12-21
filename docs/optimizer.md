@@ -76,14 +76,17 @@ CPU fallback unless `--require-gpu` is also set.
    bytes and context at least 128, within the existing 128-token envelope.
    CUDA full offload with standard device KV may trial Flash Attention.
    Check backend confirmation, actual batch sizes, threads and affinity.
-   These variants require empirical selection. Preserve the adapter's
-   existing model loading, pageable CUDA CPU weights and copy buffers.
+   These variants require empirical selection. [022](benchmarks/022-memory.md)
+   adds two measured challengers to ordinary copy loading on eligible
+   plans. Whole-file mmap must fit the live physical envelope. CUDA
+   pageable staging leaves the CPU weight policy intact. Both retain
+   the copy commit screen. No automatic locks.
 
-GPU placement on integrated adapters and MoE execution remain unsupported
-by this worker. The planner separately models those cases. New engine or
+GPU placement on integrated adapters remains unsupported by this worker.
+Static [MoE execution](moe.md) requires explicit opt-in. New engine or
 KV methods need an adapter, a reviewed registry profile, a checked layout
 and workspace model, capability evidence and independent validation.
-TurboQuant, arbitrary memory locking, mmap switches and custom tensor
+TurboQuant, arbitrary memory locking and custom tensor
 splits have no automatic execution path.
 
 ## Prediction and objectives

@@ -519,4 +519,21 @@ with an unlocked fallback. No privilege adjustment. Keep CUDA no_host
 for model weights after the failures in 010. Compare optional pageable
 staging via the child-only b13361 GGML_CUDA_NO_PINNED switch and check
 device capabilities. Do not infer pinning from requested host buffers.
-Revisit on backend changes or independent evidence. See benchmark 022.
+Revisit on backend changes or independent evidence. See [022](docs/benchmarks/022-memory.md).
+
+Keep ordinary staging and copy as the safe incumbent. Offer one change
+at a time per leading eligible CPU/CUDA plan inside the existing
+calibration limits. Make reuse mode-specific while preserving existing
+copy histories. Require three comparable samples per arm, a separated
+cost range and unchanged quality checks. Retain explicit MoE consent.
+A missing optional capability can justify one rechecked pre-load return
+to an eligible copy incumbent. Never retry after allocation failure,
+output or cancellation. Only the exact parent mapping refusal lets the
+benchmark advance past a resource rejection.
+
+Stories mmap lowered observed peak private commit by 18 MiB. Three larger
+mapping attempts failed preflight. Pageable CUDA staging saved 10-22 MiB
+of sampled shared graphics usage but had mixed completion and generation
+effects. Four equal-output pairs with one observation each cannot justify
+a global loading change. Require repeated matched measurements including
+pressure, startup and steady use before relaxing the policy.
