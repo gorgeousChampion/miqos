@@ -1,7 +1,7 @@
 # Run from any directory in a regular Windows PowerShell console.
 [CmdletBinding()]
 param(
-    [ValidateSet('cpu','gpu','gpu-small','kv-stories','kv-qwen','kv-long','moe','moe-cpu','moe-restricted','moe-experts','moe-parity','moe-auto','moe-heldout','memory-stories','memory-qwen','memory-olmoe')][string[]]$Suite = @('cpu'),
+    [ValidateSet('cpu','gpu','gpu-small','kv-stories','kv-qwen','kv-long','moe','moe-cpu','moe-restricted','moe-experts','moe-parity','moe-auto','moe-heldout','memory-stories','memory-qwen','memory-olmoe','profiles')][string[]]$Suite = @('cpu'),
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$')][string]$Run = 'smoke',
     [ValidateRange(1,30)][int]$Rounds = 1,
     [ValidateRange(0,450)][int]$MaxNew = 0,
@@ -25,7 +25,12 @@ if ($Requests -gt 1 -and ($Suite.Count -ne 1 -or $Suite[0] -notin 'moe-auto','mo
     throw 'Expected request count applies only to automatic MoE validation.'
 }
 $memory = @($Suite | Where-Object { $_ -like 'memory-*' })
-if ($memory.Count) {
+if ($Suite -contains 'profiles') {
+    if ($Suite.Count -ne 1 -or $Rounds -ne 1 -or $Model -or $RamMiB -or $GpuMiB -or $RestrictedMiB) {
+        throw 'Run profiles alone with its fixed workload and limits.'
+    }
+    $options[2] = Join-Path $PSScriptRoot '..\benchmarks\profiles.py'
+} elseif ($memory.Count) {
     if ($Suite.Count -ne 1 -or $RestrictedMiB) { throw 'Use one memory suite and one GPU ceiling.' }
     $options[2] = Join-Path $PSScriptRoot '..\benchmarks\memory_trials.py'
     if (!$Summary) {
