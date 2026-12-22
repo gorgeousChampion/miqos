@@ -228,24 +228,93 @@ the best incumbent observation. Keep the incumbent on overlap or ties.
 Efficiency directly optimizes memory-time. Reuse of a partial set
 supports resuming work but cannot by itself select a challenger.
 
-The default cache is `%LOCALAPPDATA%/Miqos/calibration`. Change it with
-`--history DIR` or disable it with `--no-history`. Repeat the command to
-resume. Each accepted observation is individually protected with Windows
-DPAPI and atomically replaced. No raw prompts or answers are stored.
-Records expire after seven days. Match workload digest, locked model
-SHA-256, executable digest, engine build, configuration, limits, CPU,
-adapter and driver identity, power and temperature conditions. A matching
-bucket can require hashing the whole model even in Instant. A miss skips
-this scan except where fixture policy requires model verification. If
-protection fails, stop spending on repeated work. Version 3 adds initial
-GPU limit and temperature to protected trial timings. Older records stay
-in their original namespace. The exploratory
-6B.2 probe files use different timings and cannot qualify as this cache.
+## Persistent profiles
 
-Version 3 routes lookups by short SHA-256 prefixes for host, workload
-and model/build. Full hashes are bound inside the protected records.
-Exact host matching includes AC state and CPU max/limit clocks. GPU
-limits and temperature are checked per record. Require a valid capture
+Automatic runs consult the protected store on demand. The default root
+is `%LOCALAPPDATA%/Miqos/calibration`. Use `--history DIR` to isolate it
+or `--no-history` to disable it. Ordinary users can repeat their request.
+A saved configuration supplies measured evidence to today's eligible
+candidate set. It cannot create a candidate, authorize experimental
+settings, change context or override a live check.
+
+For example, use the local Stories fixture from the repository root.
+The check performs verification and Instant selection without generating
+a reply. The last command requests fresh bounded Deep trials and delivery.
+
+```powershell
+$cli = '.\build\m6e\Release\miqos.exe'
+$store = '.\build\m6e\example-store'
+$request = @('run','--history',$store,'--task','completion','--ram-mib','1536','--context','128','--tokens','16','--prompt','Once upon a time','build/stories15M-q4_0.gguf')
+& $cli profiles list --history $store
+& $cli @request --profile-check --details
+& $cli @request --optimize deep --seconds 5 --recalibrate
+```
+
+Use the opaque ID printed by `profiles list`. Supply the same history
+root as above, or omit the final `--history DIR` for the default.
+
+| Operation | Command after `miqos` |
+|---|---|
+| Inspect settings, accepted trial time, range and memory peaks | `profiles show ID --history DIR` |
+| Re-evaluate a saved candidate with its original request | `run ... --optimize deep --seconds 5 --recalibrate-id ID` |
+| Remove a single saved configuration | `profiles remove ID --yes --history DIR` |
+| Explicitly remove managed v4 profiles in one store | `profiles clear --yes --history DIR` |
+
+Recalibration skips restored votes. A targeted challenger competes with
+the safe incumbent. Targeting the incumbent leaves alternatives available.
+The ID must belong to this request and a current candidate. Use general
+recalibration when the hardware or workload has changed. Each first
+successful fresh save replaces that candidate's previous sample set.
+A cancellation can therefore leave partial new evidence. Accepted worker
+time excludes discarded trials and parent overhead. See the optimizer's
+elapsed time for session cost and improvement percentage for observed
+selection benefit. Zero means no measured promotion.
+
+### Compatibility and storage
+
+`include/profiles.hpp` exposes `list_profiles`, `ProfileInfo`,
+`ProfileState` and `remove_profile`. Listing reports storage health and
+sample count. Request-specific evaluation uses `open_history`,
+`History::restore` and the normal optimizer. A complete file still needs
+live validation. A partial file can resume with eligible observations.
+
+- Stable identity covers CPU model, topology, class masks, clock ceiling,
+  instruction capabilities, physical memory, adapter PCI and device
+  identity, deployment, VRAM and driver. Boot-local adapter LUIDs are
+  checked during execution and excluded from v4 persistence.
+- The request binds AC state, CPU limit, telemetry policy, authorization,
+  reserves, workload and prompt digest, objective, context, output length
+  and quality policy. AC or CPU limit changes conservatively miss.
+  Volatile free memory is never restored.
+- A short SHA-256 prefix of request and executable routes possible hits.
+  Full binding includes the locked model SHA-256 and executable digest.
+  Saved settings identify architecture, quantization, backend build,
+  offload and MoE blocks, output and cache placement, KV method, loading,
+  threads, affinity, attention, batch and microbatch. Neither a prefix
+  nor file metadata proves compatibility. Unrelated misses normally
+  skip full model reads. A write, fixture check, matching legacy bucket
+  or explicit check can require one. Already verified model identity is
+  reused only within the locked session. Worker dependency verification
+  remains mandatory.
+- One current-user DPAPI file under `profiles4` holds up to three trials.
+  No prompt or generated text is saved. Digests and timing records are
+  sensitive and DPAPI does not defend against code running as that user.
+  Each file is capped at 16 KiB, with 512 managed IDs maximum. Refuse
+  growth on overflow. Listing exposes truncation. A short exclusive
+  writer lock, flush and same-directory atomic replacement protect each
+  update. Ignore an interrupted staging file and discard it on the next
+  write. Clear removes IDs individually and can be resumed.
+- Stale (over seven days from creation), future, unreadable and unknown
+  schema records cannot vote. Preserve unknown versions. Existing v3
+  buckets keep their original host and executable bindings and remain
+  readable on exact matches. No automatic import, deletion or conversion
+  of incompatible timings. Clear covers v4 only. The exploratory 6B.2
+  timings remain separate. If protection fails, fall back to current
+  estimates and avoid spending on unaffordable repeated trials.
+
+### Operating conditions
+
+GPU limits and temperature are checked per observation. Require a valid capture
 and current ±5% limit fit, known driver and temperature, start temperature
 change ≤5 °C and no change of thermal class. Up to 10 °C in the same
 class with measured limits inside ±15% of the current limit can only
@@ -258,8 +327,13 @@ With `--details`, `History lookup` identifies the failing lookup stage.
 accepted samples, cost-only drift, incompatible conditions, corrupt or
 expired records and compatible peaks that do not fit. A missing
 candidate record can also mean no matching backend, build or settings.
-`reused` counts strict records, not conclusive comparisons. See
-[016](benchmarks/016-reliability.md) for operating examples.
+`reused` counts strict records, not conclusive comparisons. The profile
+timing line separates file work, hashing, decryption, parsing
+and eligibility. A fixture digest measured before lookup appears in
+`model_sha_ms` even when lookup reused it. See
+[016](benchmarks/016-reliability.md) and [024](benchmarks/024-profiles.md).
+Unmeasured Vulkan cold first-token and total bounds are shown as unknown
+because first-use pipeline work is unbounded by the resident heuristic.
 
 Recheck live resources for every launch. Observations can raise modeled
 high-water requirements. They never authorize memory. A failed or stale

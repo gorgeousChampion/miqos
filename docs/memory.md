@@ -63,6 +63,18 @@ enumeration or ambiguous addresses prevent unsafe matches. Handle lookup
 can initialize devices. Miqos balances initialization and releases its
 library reference. Windows can keep the DLL mapped after shutdown.
 
+Since 6E the CLI keeps the live Windows snapshot in the parent. Optional
+vendor discovery runs in a single-use copy of the same executable. It
+receives only a bounded shared mapping through the inherited handle list.
+The parent assigns a suspended child to a kill-on-close job limited to
+one process and 128 MiB of process commit, then resumes it. A five-second
+wait limit, exit status and adapter checks protect the result. Failure
+leaves Windows data available with a warning. Missing vendor data can
+disqualify calibration. Inference telemetry stays within the isolated
+worker. There is no standing helper or polling loop. With `--details`,
+the parent samples the temporary pair every 5 ms during that call.
+See [024](benchmarks/024-profiles.md) for retained and concurrent usage.
+
 NVML provides device total, used (including reserved) and free bytes.
 Windows manages allocations under WDDM. These readings can differ from
 adapter residency and never increase an existing Windows limit. A missing

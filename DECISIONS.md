@@ -612,3 +612,27 @@ storage to 512 files. Refuse further growth rather than evict history.
 Preserve v3 calibration separately and read only matching legacy records.
 Never infer safety from saved free memory. Cross-process replacement
 uses a short writer lock, a flushed staging file and atomic rename.
+
+## 6E Measurement boundaries and production defaults
+
+[024](docs/benchmarks/024-profiles.md) confirms the one-shot NVML policy.
+The parent retained 9.95 MiB after the optional snapshot, down from
+31.21 MiB. Sampled total working set reached 38.18 MiB during the call.
+Keep passive startup as default. A live Windows probe alone took 1.64 s
+on one launch. A resident helper would retain vendor cost between uses.
+
+Restore only eligible trials and keep conservative operating-point
+checks. Stories restored 13 observations in 5.58 ms with no measured
+promotion. Explicit Qwen verification spent 3625 of 3626 ms on model
+identity. Keep full SHA-256 even when expensive. File attributes alone
+cannot establish identity. Revisit cross-launch reuse only with a
+trustworthy way to detect content changes. Preserve exact legacy
+bindings and require explicit replacement or removal. No automatic
+downgrade or migration of unverifiable evidence.
+
+For unmeasured Vulkan configurations, supersede the displayed cold
+first-token and total bounds from 6D.4. Keep the heuristic for ranking.
+The first b13361 Stories prompt took 1124 ms versus 1.18 ms resident.
+Setup inside first use is unresolved. A fixed penalty would conflate
+GPU state, driver, placement and pipeline work. Revisit finite bounds
+with repeated, matched cold and resident traces across systems.
