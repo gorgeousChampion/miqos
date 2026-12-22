@@ -13,6 +13,13 @@ enables automatic selection within those restrictions. Quick and Deep
 skip new trials by default. Provide the expected number of identical
 requests to assess whether protected reuse can justify a comparison.
 
+Use `miqos engines` to inspect package dependencies without probing
+drivers or loading an engine. [Backend selection and recovery](benchmarks/023-backends.md)
+covers the distinction between file presence, estimated compatibility,
+verification and successful inference. An automatic dense F16 request
+may retry one other API after a verified GPU initialization failure.
+Fixed backend selection and GPU requirements remain binding.
+
 ## Loading and transfers
 
 Ordinary copy loading remains the default without qualifying measurements.
@@ -46,7 +53,7 @@ both GPU backends. Use `--backend cuda --engine-dir build/engine-b13361-cuda`
 with the usual RAM and GPU caps. The CUDA worker loads only verified
 dependencies and matches CUDA's PCI identity to the selected Windows
 adapter. Without a usable GPU plan, a run may select CPU if the caller
-allows it. `--require-gpu` makes absent or failed GPU execution an error.
+allows it. `--require-gpu` excludes CPU, including during recovery.
 
 ```powershell
 cmake -S . -B build/m5 -G "Visual Studio 17 2022" -A x64

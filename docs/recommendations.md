@@ -62,14 +62,15 @@ See [the measurements](benchmarks/007-planning.md) for process costs.
    They provide no legal, provenance, tokenizer correctness or quality
    guarantee. No name is interpreted as a command or a path.
 3. The [registry](../src/backends.cpp) describes experimental Windows x64
-   CPU and Vulkan profiles for llama.cpp b13361. Both conservatively
+   CPU, Vulkan and CUDA profiles for llama.cpp b13361. All conservatively
    require AVX2 and FMA, a covered architecture, llama or gpt2 tokenizer
    and allowlisted tensor types. [Release assets](https://github.com/ggml-org/llama.cpp/releases/expanded_assets/b13361)
    include a common Windows Vulkan archive with both backends. The
    verified archive is 30,597,316 bytes. Earlier reports used rounded
    release-page labels.
-   Installed size, existing installation and additional driver cost are
-   unknown. The planner checks no executable.
+   The planner checks no installation. Use `miqos engines` for the
+   [package inventory](benchmarks/023-backends.md). Additional driver
+   cost remains unknown.
 4. GPU placement requires complete adapter discovery and scoped compute
    evidence. The Windows probe checks Vulkan 1.2 or above, a compute queue,
    [16-bit buffer storage](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDevice16BitStorageFeatures.html),
@@ -78,9 +79,9 @@ See [the measurements](benchmarks/007-planning.md) for process costs.
    or unsupported features exclude the affected path. This is a preliminary
    screen for the [Vulkan backend](https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-vulkan/ggml-vulkan.cpp).
    Shader dispatch, allocation limits and specific kernels remain untested.
-   For MoE-only inventories, a discrete NVIDIA adapter with PCI identity
-   and a CUDA driver file also enables experimental CUDA planning.
-   Execution requires the separate opt-in [static worker](execution.md#controlled-static-moe).
+   A discrete NVIDIA adapter with unique PCI identity and a system CUDA
+   driver file enables experimental CUDA planning for dense and MoE
+   inventories. MoE execution requires the separate opt-in [static worker](execution.md#controlled-static-moe).
 5. A candidate must meet the required context, quality floor, thread
    reserve, evidence policy and each applicable [resource budget](memory.md).
    The CPU thread suggestion starts at physical cores. Balanced reserves
@@ -165,7 +166,9 @@ Trusted callers can register other builds, techniques and exact
 Its family-specific layouts require independent cost and compatibility
 evidence. No built-in pack is authorized. A caller supplies the reviewed
 license, pack revision, task, engine build, target machine and workload,
-precision, placement, cache, costs, download bytes and evidence. The same
+precision, placement, cache, costs, download bytes, reviewed quality,
+validated status and at least three matched observations. Research entries
+and unverified packs cannot win. The same
 resource and preference checks apply. This interface is in-process only.
 There is no automatic external discovery or import of untrusted profiles.
 

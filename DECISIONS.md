@@ -576,3 +576,18 @@ timings alone cannot authorize an experimental recommendation. Apply
 the same dense F16 and quality rules if pre-delivery resource drift would
 change APIs. The passive inventory now lists declared model, encoding
 and cache profiles separately from actual device evidence.
+
+## 6D.4 Completion evidence
+
+Record the bounded Stories smoke in benchmark 023. The GPU-required
+plan selected Vulkan. Worker first-token time was 1979 ms, above the
+128-1024 ms estimate even before parent startup and verification.
+Keep the estimate labeled uncertain and carry this case to 6F.
+One sample with different GPU placements cannot establish a preferred API.
+
+Keep NVML opt-in. Its median working set in the idle probe was 31.21 MiB
+after 9.61 MiB at Windows discovery, above the 30 MiB target. Carry the
+measurement and remaining startup and post-exit VRAM targets to 6E.
+Synthetic recovery tests and live successful execution provide separate
+evidence. Qualified fallback does not apply to runtime failures or
+partially generated answers.

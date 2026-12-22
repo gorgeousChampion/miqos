@@ -132,7 +132,7 @@ worker does not use SMT siblings as additional physical cores.
   misses new shapes in an already loaded model. Cache and batch variants
   still require real comparisons. Nominal rates are 1000 I/U and 1000/d.
 - Cold initialization allows 60 ms plus 200 ms on GPU and one ms per
-  decimal MB of package download size as a coarse proxy for startup and
+  decimal MB of required DLL bytes as a coarse proxy for startup and
   overlapping integrity and DLL work. Loading allows 10 ms + W/2e6 plus
   device weight bytes divided by 10e6 (CUDA) or 6e6 (Vulkan). Setup adds
   5 ms plus total KV bytes/8e6. These are engineering assumptions about
@@ -171,9 +171,11 @@ An explicit objective takes precedence over the speed priority shortcut.
 
 ## Evidence, selection and recovery
 
-Keep a standard incumbent after screening private commit. Interleave
-backend/device pairs first, then different CPU thread counts or full
-versus partial placement, ahead of batch and affinity refinements.
+Keep a standard incumbent after screening private commit. Give each
+eligible backend a representative before loading alternatives, MoE
+families and remaining device, cache, thread and offload refinements.
+Use the existing trial limits. See [023](benchmarks/023-backends.md)
+for initialization recovery and measured limitations.
 Prioritize incomplete saved comparisons. Quick takes up to three settings
 within 3× seed cost, Deep eight within 5×. Partial evidence can bypass
 these ratios. An already complete three-sample pair needs no new work.

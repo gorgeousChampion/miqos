@@ -100,7 +100,7 @@ for the selection rules, safety boundaries and resource targets.
 | 6D.2C | Implemented experimental automatic static MoE optimization and numerical validation | [020](docs/benchmarks/020-moe-auto.md) covers 11 direct controls and three Instant budgets. Explicit consent required. No quality-validated default |
 | 6D.2D | Independent heterogeneous inference validation | [Frozen 021 protocol](docs/benchmarks/021-plan.md) and [17-job smoke](docs/benchmarks/021-moe-validation.md). Direct replay agreed, exact compliance failed, and ten requests did not justify calibration. Remaining matrix is standalone |
 | 6D.3 | Guarded memory mapping, locking and transfer optimization | [022](docs/benchmarks/022-memory.md) records four matched pairs and three mapping refusals. Copy remains the incumbent. No live locking or large CUDA mapping claim |
-| 6D.4 | Backend selection and integration | Planned |
+| 6D.4 | Backend selection, compatibility and integration | [023](docs/benchmarks/023-backends.md) covers passive package inventory, automatic selection, verified CPU/Vulkan/CUDA smoke, external evidence and bounded recovery. Optional NVML exceeds the idle memory target |
 | 6E | Persistent profiles and overhead reduction | Planned |
 | 6F | Comprehensive competitive validation | Planned |
 | 7A | GUI design and implementation | Planned |
