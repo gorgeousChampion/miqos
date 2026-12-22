@@ -1,7 +1,7 @@
 # Miqos product specification
 
-Miqos aims to be an open-source Windows application for local LLM inference.
-The [pre-alpha source](README.md) is awaiting project license selection. A user
+Miqos is an open-source Windows project for local LLM inference. The
+[pre-alpha source](README.md) is available under the [MIT License](LICENSE). A user
 chooses a task and resource preferences. Miqos should select and run the
 fastest practical configuration that meets those needs without requiring
 manual backend flags. [ROADMAP.md](ROADMAP.md) tracks implementation status.

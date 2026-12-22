@@ -5,7 +5,8 @@ application code, small API declarations, hash manifests, test fixture
 generators, synthetic prompts and benchmark reports. The reviewed tree
 contains no engine archive, model weights, vendor SDK header, packaged
 runtime or third-party testing framework. This file records provenance
-and review tasks. It grants no license to Miqos or to third-party assets.
+and review tasks. The [MIT License](LICENSE) applies to Miqos-owned source
+code. Third-party components and models retain their own terms and notices.
 
 ## Build and runtime
 

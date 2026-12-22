@@ -5,9 +5,10 @@ users. Review the [specification](SPECIFICATION.md), [roadmap](ROADMAP.md)
 and [engineering decisions](DECISIONS.md). The V1 scope is frozen.
 Keep research proposals in the [backlog](RESEARCH_BACKLOG.md).
 
-A project license has yet to be selected. Discuss a proposed change
-before contributing code or third-party material. No contributor license
-agreement or separate rights grant is assumed. Development uses
+Miqos-owned source code is available under the [MIT License](LICENSE).
+Discuss a proposed change before contributing code or third-party material.
+Review the [third-party notices](THIRD_PARTY_NOTICES.md) before including
+external code. Development uses
 AI-assisted coding and review. Contributors remain responsible for
 checking correctness, provenance and test evidence.
 

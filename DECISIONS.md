@@ -667,3 +667,12 @@ worker would couple the GUI to diagnostic text or extend trust lifetimes
 without an unload contract. The disposable parent test in 7e100b0
 verified worker exit and fresh delivery. Repeat after changing ownership.
 No release claim follows from a successful integration assessment.
+
+## Pre-alpha source licensing and attribution
+
+The owner selected [MIT](LICENSE) for Miqos-owned source code after
+reviewing MIT and Apache-2.0. Third-party terms and notices still
+apply to separately acquired components and models. See
+[third-party notices](THIRD_PARTY_NOTICES.md) before bundling assets.
+The owner approved the existing commit email attribution and retaining
+the complete history for the pre-alpha source publication.

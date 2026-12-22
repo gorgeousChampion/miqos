@@ -12,8 +12,8 @@ Two MSVC C4389 diagnostics at src/execution.cpp:146 in the offline build.
 49 Markdown files checked, Mermaid and workflow YAML parsed. GitHub
 Actions has no hosted result. No private alpha or stable release claim.
 
-Next action is owner review of publication, public commit attribution
-and license choice. Keep private audit material and build trees local.
-Do not publish without approval. 7A requires separate authorization.
-Begin that work with shared request validation and structured execution
-events, preserving worker verification, cancellation and cleanup.
+The owner approved MIT for Miqos-owned source, existing email attribution
+and complete Git history. The license and documentation are ready for
+final index, history, fetch and dry-run checks. The owner runs the actual
+push after those checks. Keep private audit material and build trees local.
+7A requires separate authorization.

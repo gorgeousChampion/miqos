@@ -77,7 +77,8 @@ before integrating it.
 
 There was no live VRAM budget, model parser, recommendation policy, engine,
 inference benchmark, GUI, installer, CI configuration, README or project
-license. The owner needs to choose an open-source license before release.
+license at the time of the audit. The owner has since approved the
+[MIT License](LICENSE) for Miqos-owned source code.
 
 ## Milestones
 

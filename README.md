@@ -5,7 +5,7 @@ Its goal is to select the fastest practical configuration for a task,
 a model and the resources the user authorizes. A reusable C++20 core
 powers the current CLI.
 
-**Pre-alpha.** Hardware profiling, GGUF inspection and offline planning
+**Windows pre-alpha.** Hardware profiling, GGUF inspection and offline planning
 work without an engine. An optional pinned llama.cpp adapter runs a
 single request on CPU or one discrete GPU. The planned GUI will be the
 primary interface for non-technical users. The GUI, model download manager
@@ -174,7 +174,6 @@ precedes private alpha and stable end-user distribution.
 
 Read [contributing](CONTRIBUTING.md) before proposing changes and
 [security reporting](SECURITY.md) for private disclosure guidance.
-Development includes AI-assisted work. **No project license has been
-selected.** Public visibility alone does not grant an open-source license.
-See [third-party notices](THIRD_PARTY_NOTICES.md) for separately supplied
-components and models.
+Development includes AI-assisted work. Miqos-owned source code is available
+under the [MIT License](LICENSE). Separately supplied components and models
+retain their own terms. See [third-party notices](THIRD_PARTY_NOTICES.md).
