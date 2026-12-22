@@ -1,10 +1,10 @@
 # Inspecting a GGUF file
 
-After [building Miqos](../AGENTS.md), pass a local path to the CLI.
+After [building Miqos](../README.md#build-on-windows), pass a local path to the CLI.
 Paths with spaces and Unicode characters are supported on Windows.
 
 ```powershell
-.\build\dev\Release\miqos.exe inspect "D:\Models\example.gguf"
+.\build\dev\Release\miqos.exe inspect ".\models\example.gguf"
 ```
 
 Inspection runs independently of hardware discovery. It does not load an

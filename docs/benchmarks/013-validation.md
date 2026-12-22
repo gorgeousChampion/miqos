@@ -28,7 +28,7 @@ break-even was established.
    logged. Exact reasons for each discarded split cannot be reconstructed.
    Both leading plans survived with 8 threads, 28 blocks plus output,
    device FP16 KV, 4096 context, 128/128, no flash. The seed and first
-   competing backend were Vulkan and CUDA on LUID 78441. Interleaving
+   competing backend were Vulkan and CUDA on the same adapter LUID. Interleaving
    exposes other backends before local refinements. CUDA flash ranked
    sixth counting from zero, beyond the Quick shortlist.
 3. [Prediction](../optimizer.md) uses the same device capacity and host

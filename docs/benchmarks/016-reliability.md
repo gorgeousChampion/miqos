@@ -26,7 +26,7 @@ The first two lookups ended too quickly to hash Qwen's weights. Version
 2 hashed the exact GPU limit and the 10 °C temperature bucket for **every**
 adapter into the pre-hash directory. Either could hide the records before
 any DPAPI, configuration, model or sample check. The older traces cannot
-distinguish those changes from another early lookup failure. LUID 78441
+distinguish those changes from another early lookup failure. The adapter LUID
 and leading plans were stable, with no evidence of weight, binary, driver
 or workload changes. Instant and seed horizons differed by design and
 were never part of that key. Free RAM rose in every pair and affected

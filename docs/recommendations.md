@@ -1,11 +1,11 @@
 # Offline recommendations
 
-After [building Miqos](../AGENTS.md), pass one or more local GGUF files.
+After [building Miqos](../README.md#build-on-windows), pass one or more local GGUF files.
 This example asks for a math assistant with room for a 2,048-token
 conversation including its reply. Miqos can use more context if it fits.
 
 ```powershell
-.\build\dev\Release\miqos.exe recommend --task math --context 2048 --prefer-context 4096 --ram-mib 8192 --gpu-mib 3500 --details "D:\Models\math.gguf"
+.\build\dev\Release\miqos.exe recommend --task math --context 2048 --prefer-context 4096 --ram-mib 8192 --gpu-mib 3500 --details ".\models\math.gguf"
 ```
 
 The first plan is a starting point. Read the memory estimate, trade-offs,
