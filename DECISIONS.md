@@ -636,3 +636,13 @@ The first b13361 Stories prompt took 1124 ms versus 1.18 ms resident.
 Setup inside first use is unresolved. A fixed penalty would conflate
 GPU state, driver, placement and pipeline work. Revisit finite bounds
 with repeated, matched cold and resident traces across systems.
+
+## 6F validation boundary, 22 December 2026
+
+Freeze 4152b8e before collecting [025](docs/benchmarks/025-plan.md).
+Use independent fixed arms and isolated histories. Keep b13361 suffix,
+F16, worker checks and all 6D.4 recovery restrictions. Earlier external
+servers cannot enforce the current worker caps. Reuse 015 as historical
+evidence with its own settings. Repeating it under larger allowances or
+pooling it with current measurements would misstate equivalence. Revisit
+with enforceable matched limits and repeated quality-controlled results.
