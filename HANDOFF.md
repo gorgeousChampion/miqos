@@ -5,13 +5,13 @@ tests/budget_test.cpp, CONTINUATION.md and all prior artifacts unchanged.
 No downloads, push or 7A. See docs/benchmarks/025-plan.md for frozen
 scope, original engine and ceilings 7168/5632 MiB. Use build/m6f.
 
-Both b13361 builds passed 49/49 as Windows user (Release 12.08 s,
-Debug 11.67 s). Sandbox Release h.save failed, evidence retained.
-19 offline tests passed. Verified 347 cold + 21 sessions in 015 and
-15 pilot024 logs without launches. 025 smoke025 CPU 2+22 complete.
-24 matched, CPU8 fastest median. Instant/Quick/Deep/hit decode regret
-16.46/8.21/2.52/10.55%. Three hits of 14 each. Preserve original files. Idle and resident diagnostics both completed. Live discovery
-1634.57 ms. Zero idle I/O bytes in short windows, 10.69 MiB unloaded. Full first round 6/18 matched, no fallback.
-All auto Vulkan23. Stop Codex measurements, leave remaining 12, cap,
-long and expanded MoE standalone. See metrics.log for stages and 021. Next
-independent git archive build, bounded failure checks, finish docs.
+Tests and smoke complete. Release 49/49 in 12.08 s, Debug 49/49
+in 11.67 s as current user. Sandbox Release h.save failed, log kept.
+21 Python checks passed. fdf5599 clean export offline Release 30/30
+and CLI-only b13361 Stories 5/8. Disposable parent termination and
+fresh delivery passed. CLI missing input fails with generic Win32 2.
+Checked 015, 021, 024 evidence read-only. 025 label smoke025 verified
+24/24 CPU, 2/2 diagnostic, 6/18 full. All three hit arms restored 14
+samples. No measured payback. Leave remaining full, cap, long and
+expanded MoE standalone. No additional Codex performance runs.
+Next finish 025 and V1 readiness docs and update roadmap/decisions.
