@@ -6,10 +6,20 @@ namespace opt = optimization;
 using Prepare = std::function<Launch(const HardwareProfile&, const Plan&, const Request&, opt::Loading)>;
 using Cancel = std::function<bool()>;
 
+struct LookupTimes {
+    double model{}, executable{}, decrypt{}, parse{}, files{}, evaluate{};
+};
+
 struct History {
     std::filesystem::path directory;
     std::string identity;
     std::string_view status = "unavailable";
+    std::filesystem::path store;
+    std::string route, configuration, binding;
+    std::vector<std::string> names;
+    bool recalibrate{};
+    mutable LookupTimes time{};
+    bool focus(opt::Space&, const HardwareProfile&, const std::string&) const;
     void restore(opt::Space&, const HardwareProfile&, const ResourcePolicy&, const Cancel&, bool details) const;
     bool save(const opt::Candidate&, const opt::Sample&, const HardwareProfile&) const;
 };

@@ -2,6 +2,7 @@
 #include "gpu_nvml.hpp"
 #include <psapi.h>
 #include "packages.hpp"
+#include "profiles.hpp"
 #include "tuning.hpp"
 
 #include <bcrypt.h>
@@ -76,6 +77,8 @@ void report(const Metrics& s, const Job& j) {
         << " threads=" << j.threads << " offload=" << j.offload
         << " cache=" << profile(j.cache)->key.name << "/" << profile(j.cache)->value.name << " gpu_cache=" << j.gpu_cache
         << "\n" << std::fixed << std::setprecision(3)
+        << "dependency_ms=" << s.dependency_ms << " modules_including_verify_ms=" << s.module_ms
+        << " device_init_ms=" << s.backend_ms << '\n'
         << "load_ms=" << s.load_ms << " context_ms=" << s.context_ms << " first_ms=" << s.first_ms
         << " prompt_ms=" << s.prompt_ms << " generation_ms=" << s.generation_ms
         << "\ninput=" << s.input << " output=" << s.output;
@@ -563,6 +566,12 @@ HardwareResult parent_snapshot(GpuProbe probe, bool details) {
     return result;
 }
 
+#ifndef MIQOS_HAS_LLAMA
+int profile_command(int, wchar_t**) {
+    throw std::runtime_error("Profile management requires the enabled adapter.");
+}
+#endif
+
 int worker(std::wstring_view value) {
 #ifdef MIQOS_HAS_LLAMA
     return serve(value, run_llama);
@@ -745,7 +754,12 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
                           [](const auto& t) { return t.name == "output.weight"; }),
               "Static MoE requires explicit CPU or CUDA, untied output and no tuning.");
     }
-    if (r.task == Task::completion && model.info.file_bytes == 19077344) model.revision = digest(file.get());
+    if (r.task == Task::completion && model.info.file_bytes == 19077344) {
+        const auto begin = steady_clock::now();
+        model.revision = digest(file.get(), abort);
+        check(!model.revision.empty(), "Model verification interrupted.");
+        o.model_verified_ms = duration<double,std::milli>(steady_clock::now()-begin).count();
+    }
 #ifdef MIQOS_PROBE
     const auto plan_start = probe::now();
 #endif

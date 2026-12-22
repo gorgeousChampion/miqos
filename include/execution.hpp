@@ -13,7 +13,9 @@ struct Options {
     bool automatic = false, fixed_backend = false, capacity = false;
     optimization::Options optimization;
     std::filesystem::path history;
-    bool persist = true;
+    bool persist = true, profile_check{}, recalibrate{};
+    std::string recalibrate_id;
+    double model_verified_ms{};
     bool static_moe{};
     std::optional<optimization::Loading> loading;
     planning::Bytes lock_limit{};

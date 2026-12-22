@@ -600,3 +600,15 @@ one-shot child of the trusted executable using a restricted handle list,
 a kill-on-close job and bounded wait. Keep in-flight inference sampling
 inside the already isolated worker. Measure parent retention and temporary
 tree footprint together. Revisit if process startup dominates repeated use.
+
+## 6E Profile storage
+
+Use one DPAPI-protected v4 file per configuration with up to three
+matched observations. Separate stable PCI and hardware identity from
+current boot LUID and operating conditions. Filter the workload and
+executable before hashing a large model. Keep full SHA-256 binding on
+hits and writes, and worker verification on every launch. Limit active
+storage to 512 files. Refuse further growth rather than evict history.
+Preserve v3 calibration separately and read only matching legacy records.
+Never infer safety from saved free memory. Cross-process replacement
+uses a short writer lock, a flushed staging file and atomic rename.

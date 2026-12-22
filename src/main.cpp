@@ -2,6 +2,7 @@
 #include "inspect_cli.hpp"
 #include "recommend.hpp"
 #include "execution.hpp"
+#include "profiles.hpp"
 #include "packages.hpp"
 #include <algorithm>
 #include <limits>
@@ -304,7 +305,9 @@ static void print_hardware(const HardwareProfile& profile) {
 }
 
 static void usage() {
-    std::cout << "miqos engines (package inventory without loading engines)\n"
+    std::cout << "miqos profiles list|show ID|remove ID --yes|clear --yes [--history DIR]\n"
+                 "miqos run --profile-check ... | --optimize deep --recalibrate ...\n"
+                 "miqos engines (package inventory without loading engines)\n"
                  "miqos inspect <file.gguf> | inspect --shards <ordered files...>\n"
                  "miqos run --prompt TEXT --ram-mib N [--gpu-mib N] [options] <file.gguf>\n"
                  "      Use --prompt-file PATH instead of --prompt for local UTF-8 text up to 1 MiB.\n"
@@ -368,6 +371,8 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
 #endif
             if (command.run && option == L"--moe-static" && !run.static_moe) { run.static_moe = true; continue; }
             if (command.run && option == L"--capacity") { run.capacity = true; continue; }
+            if (command.run && option == L"--profile-check") { run.profile_check = true; continue; }
+            if (command.run && option == L"--recalibrate") { run.recalibrate = true; continue; }
             if (command.run && option == L"--no-history") { run.persist = false; continue; }
             if (command.run && option == L"--force-calibration" && !run.optimization.force_calibration) {
                 run.optimization.force_calibration = true;
@@ -404,6 +409,12 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
             else if (value == L"mmap") run.loading = opt::Loading::mapped;
             else if (value == L"pageable") run.loading = opt::Loading::pageable;
             else return false;
+            continue;
+        }
+        if (command.run && option == L"--recalibrate-id" && !run.recalibrate) {
+            if (value.size() != 80 || value.find_first_not_of(L"0123456789abcdef") != value.npos) return false;
+            for (auto ch : value) run.recalibrate_id.push_back(static_cast<char>(ch));
+            run.recalibrate = true;
             continue;
         }
         if (command.run && option == L"--history" && !value.empty()) { run.history = value; continue; }
@@ -524,6 +535,11 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
         if (run.capacity || mode_set || goal_set || requests_set) return false;
         run.fixed_backend = true;
 #endif
+        if (run.recalibrate || run.profile_check) {
+            if (!run.automatic || run.static_moe || !run.persist || run.capacity ||
+                (run.recalibrate && (run.profile_check || run.optimization.mode != opt::Mode::deep))) return false;
+            if (run.recalibrate) run.optimization.force_calibration = true;
+        }
         if (request.experimental_moe && (!run.automatic || run.static_moe || run.capacity ||
             run.fixed_backend || request.advanced || request.auto_cache ||
             (request.fixed_cache && request.fixed_cache != planning::Cache::f16))) return false;
@@ -620,6 +636,8 @@ static int show_recommendations(const Command& command, const HardwareProfile& h
 
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc >= 2 && std::wstring_view(argv[1]) == L"profiles")
+            return miqos::execution::profile_command(argc, argv);
         if (argc == 3 && std::wstring_view(argv[1]) == L"--vendor-snapshot")
             return miqos::execution::vendor_snapshot(argv[2]);
         if (argc == 2 && std::wstring_view(argv[1]) == L"engines") {

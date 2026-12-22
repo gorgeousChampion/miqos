@@ -38,9 +38,7 @@ template<class F> F symbol(HMODULE module, const char* name) {
 // Keep verified modules resident until worker exit. GGML's global registry
 // references their code during static destruction. Never scan plugin paths.
 struct Modules {
-#ifdef MIQOS_PROBE
     double verify_ms{};
-#endif
     std::vector<Handle> locks;
     fs::path dir;
     HMODULE base{}, registry{}, cpu{}, vk{}, llama{};
@@ -80,18 +78,14 @@ struct Modules {
         const auto* selected = package(j.target);
         require(selected && selected->revision == "b13361", "Unsupported package.");
         std::future<Handle> cuda;
-#ifdef MIQOS_PROBE
-        const auto verify_start = probe::now();
-#endif
+        const auto verify_start = Clock::now();
         if (j.target == Target::cuda && j.threads > 1)
             for (const auto& a : selected->modules)
                 if (a.role == Module::accelerator)
                     cuda = std::async(std::launch::async, [this, a] { return verify(a); });
         for (const auto& a : selected->modules)
             locks.push_back(a.role == Module::accelerator && cuda.valid() ? cuda.get() : verify(a));
-#ifdef MIQOS_PROBE
-        verify_ms = probe::now() - verify_start;
-#endif
+        verify_ms = elapsed(verify_start);
         bool past_cpu = false;
         for (const auto& a : selected->modules) {
             auto h = load(a.name, past_cpu && a.role != Module::engine ? initializing : nullptr);

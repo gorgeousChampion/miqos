@@ -58,6 +58,12 @@ if(BUILD_TESTING)
     set(MIQOS_STORIES "" CACHE FILEPATH "Local pinned Stories GGUF for CPU integration tests")
     if(MIQOS_LLAMA AND EXISTS "${MIQOS_LLAMA_DIR}/sdk")
         target_compile_definitions(execution_test PRIVATE MIQOS_TEST_HISTORY)
+        add_executable(profile_store_test tests/profile_store_test.cpp)
+        target_include_directories(profile_store_test PRIVATE src)
+        target_link_libraries(profile_store_test PRIVATE miqos_execution)
+        add_test(NAME profiles.store COMMAND ${CMAKE_COMMAND}
+            -DFIXTURE=$<TARGET_FILE:profile_store_test> -DCLI=$<TARGET_FILE:miqos>
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/profile_store.cmake")
         if(Python3_Interpreter_FOUND)
             foreach(family olmoe llama qwen2moe qwen3moe)
                 set(fixture "synthetic-${family}-$<CONFIG>.gguf")

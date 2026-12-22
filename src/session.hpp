@@ -62,6 +62,7 @@ struct Launch : Job {
 };
 
 struct Metrics {
+    double dependency_ms{}, module_ms{}, backend_ms{};
     double load_ms{}, context_ms{}, first_ms{}, prompt_ms{}, generation_ms{};
     double early_ms{}, late_ms{};
     Count window{}, context_allocated{};

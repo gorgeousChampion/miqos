@@ -42,9 +42,13 @@ void forecast(const opt::Candidate& c) {
     band("init_ms", f.init);
     band("load_ms", f.load);
     band("prefill_tok_s", 1000. * f.inputs / f.prompt);
-    band("first_ms", f.first);
+    if (c.plan.target == Target::vulkan && !c.plan.measured)
+        std::cout << " first_ms=unknown total_ms=unknown (first GPU pipeline setup unmeasured)";
+    else {
+        band("first_ms", f.first);
+        band("total_ms", f.total);
+    }
     band("decode_tok_s", 1000. / f.interval);
-    band("total_ms", f.total);
     const auto m = opt::loading_need(c.plan, c.settings.loading).value_or(c.plan.allocation);
     std::cout << " host_bytes=" << m.host_bytes << " local_bytes=" << m.local_bytes
               << " shared_bytes=" << m.non_local_bytes << '\n';
@@ -220,11 +224,27 @@ int optimize(const HardwareProfile& hw, const Request& r, const Options& o, cons
     }
     if (mode != opt::Mode::instant && (work.requests > 1 || work.force_calibration))
         std::cout << "Calibration budget " << duration << " seconds. Ctrl+C cancels.\n" << std::flush;
-    const bool create = opt::needs_new_history(space, mode, remaining());
+    const bool create = !o.profile_check && opt::needs_new_history(space, mode, remaining());
     const auto lookup = elapsed();
     const auto history = open_history(o, hw, r, model, file, abort, create);
-    history.restore(space, hw, r.limits, abort, o.details);
+    if (!o.recalibrate_id.empty() && !history.focus(space, hw, o.recalibrate_id))
+        throw std::runtime_error("Requested profile unavailable for this model, workload or hardware.");
+    history.restore(space, hw, r.limits, abort, o.details || o.profile_check);
     space.work.lookup_ms = elapsed() - lookup;
+    if (o.details || o.profile_check) {
+        const auto& t = history.time;
+        std::cout << "Profile lookup_ms=" << space.work.lookup_ms << " model_sha_ms=" << t.model
+                  << " executable_sha_ms=" << t.executable << " files_ms=" << t.files
+                  << " decrypt_ms=" << t.decrypt << " parse_ms=" << t.parse << " eligibility_ms=" << t.evaluate
+                  << " other_ms=" << std::max(0.,space.work.lookup_ms-t.model+o.model_verified_ms-t.executable-t.files-t.decrypt-t.parse-t.evaluate)
+                  << '\n';
+    }
+    if (o.profile_check) {
+        if (cancelled()) return 1;
+        const auto check = opt::search(space, opt::Mode::instant, {});
+        explain_search(space, check, elapsed(), o.details);
+        return 0;
+    }
     if (create && history.identity.empty() && !abort()) {
         std::cerr << "History unavailable. Cannot amortize trials across requests.\n";
         space.work.requests = 1;
