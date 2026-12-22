@@ -19,6 +19,8 @@ inline void idle_measure(const char* phase) {
         return value(kernel) + value(user);
     };
     Sleep(1000);
+    IO_COUNTERS before{}, after{};
+    if (!GetProcessIoCounters(process, &before)) throw std::runtime_error("I/O counters unavailable");
     auto start = GetTickCount64();
     auto cpu = ticks();
     std::array<SIZE_T, 20> ws{};
@@ -31,6 +33,7 @@ inline void idle_measure(const char* phase) {
     }
     auto duration = GetTickCount64() - start;
     const auto percent = double(ticks() - cpu) / (100. * duration * GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+    if (!GetProcessIoCounters(process, &after)) throw std::runtime_error("I/O counters unavailable");
     std::sort(ws.begin(), ws.end());
     SYSTEM_INFO si{};
     GetSystemInfo(&si);
@@ -49,6 +52,10 @@ inline void idle_measure(const char* phase) {
         if (region.Type == MEM_IMAGE) image += si.dwPageSize;
     }
     std::fprintf(stderr, "\nFOOTPRINT phase=%s duration_ms=%llu cpu_pct=%.4f median_ws=%zu min_ws=%zu max_ws=%zu "
-                 "private_commit=%zu shareable_pages_bytes=%zu image_bytes=%zu\n", phase, duration, percent,
-                 ws[10], ws.front(), ws.back(), counters.PrivateUsage, shareable, image);
+                 "private_commit=%zu shareable_pages_bytes=%zu image_bytes=%zu "
+                 "read_bytes=%llu write_bytes=%llu other_bytes=%llu\n", phase, duration, percent,
+                 ws[10], ws.front(), ws.back(), counters.PrivateUsage, shareable, image,
+                 after.ReadTransferCount - before.ReadTransferCount,
+                 after.WriteTransferCount - before.WriteTransferCount,
+                 after.OtherTransferCount - before.OtherTransferCount);
 }
