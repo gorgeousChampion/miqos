@@ -21,6 +21,9 @@ struct Options {
 };
 
 // The command owns the console. No engine is loaded in this process.
+void parent_telemetry(GpuProfile&, bool details = false);
+HardwareResult parent_snapshot(GpuProbe, bool details = false);
+int vendor_snapshot(std::wstring_view);
 void list_engines();
 int run(const HardwareProfile&, const planning::Request&, Options, std::stop_token = {});
 int worker(std::wstring_view mapping);

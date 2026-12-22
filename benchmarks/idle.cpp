@@ -1,14 +1,16 @@
-#include "optimizer.hpp"
+#include "execution.hpp"
 #define NOMINMAX
 #include <stdexcept>
 #include "idle.hpp"
 
-int main() {
+int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 3 && std::wstring_view(argv[1]) == L"--vendor-snapshot")
+            return miqos::execution::vendor_snapshot(argv[2]);
         idle_measure("entry");
         for (const auto probe : {GpuProbe::passive, GpuProbe::windows, GpuProbe::include_nvml}) {
             {
-                auto result = detect_hardware(probe);
+                auto result = miqos::execution::parent_snapshot(probe, true);
                 if (auto* error = std::get_if<HardwareError>(&result)) throw std::runtime_error(error->message);
                 auto registry = miqos::planning::default_registry();
                 if (registry.backends.empty()) return 1;

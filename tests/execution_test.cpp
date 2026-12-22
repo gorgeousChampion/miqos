@@ -296,6 +296,14 @@ void isolation(const wchar_t* file_name) {
 int wmain(int argc, wchar_t** argv) {
     try {
         if (argc == 3 && std::wstring_view(argv[1]) == L"--worker") return simulated_worker(argv[2]);
+        if (argc == 3 && std::wstring_view(argv[1]) == L"--vendor-snapshot") return 3;
+        auto hw = machine();
+        add_gpu(hw);
+        auto& gpu = hw.gpu.adapters.back();
+        const auto budget = gpu.memory.local->budget_bytes;
+        const auto warnings = gpu.memory.warnings.size();
+        parent_telemetry(hw.gpu);
+        CHECK(gpu.memory.warnings.size() == warnings+1 && !gpu.memory.nvml && gpu.memory.local->budget_bytes == budget);
         policy();
         placement_audit();
         identity();

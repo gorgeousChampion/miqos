@@ -591,3 +591,12 @@ measurement and remaining startup and post-exit VRAM targets to 6E.
 Synthetic recovery tests and live successful execution provide separate
 evidence. Qualified fallback does not apply to runtime failures or
 partially generated answers.
+
+## 6E Telemetry lifetime
+
+Benchmark 023 measured 31.21 MiB after in-process NVML. Keep Windows
+budgets in the requesting process. Isolate optional parent NVML in a
+one-shot child of the trusted executable using a restricted handle list,
+a kill-on-close job and bounded wait. Keep in-flight inference sampling
+inside the already isolated worker. Measure parent retention and temporary
+tree footprint together. Revisit if process startup dominates repeated use.

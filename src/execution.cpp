@@ -1,4 +1,6 @@
 #include "session.hpp"
+#include "gpu_nvml.hpp"
+#include <psapi.h>
 #include "packages.hpp"
 #include "tuning.hpp"
 
@@ -393,6 +395,174 @@ int serve(std::wstring_view value, void (*adapter)(Channel&)) {
     }
 }
 
+namespace {
+// Only POD crosses the process boundary. The parent owns Windows budgets.
+struct Reading {
+    Bytes luid{}, bandwidth{};
+    Count device{}, limit{}, draw{}, graphics{}, memory{}, temp{}, warning{};
+    MemoryErrorDomain domain{};
+    DeviceMemory ram{};
+};
+struct Snapshot {
+    Count count{};
+    Reading readings[32]{};
+    double vendor_ms{};
+};
+struct Mapping {
+    Snapshot* data;
+    explicit Mapping(HANDLE h) : data(static_cast<Snapshot*>(MapViewOfFile(h, FILE_MAP_WRITE, 0, 0, sizeof(Snapshot)))) {
+        check(data, "Cannot map telemetry channel.");
+    }
+    ~Mapping() { UnmapViewOfFile(data); }
+};
+
+bool collect_vendor(std::vector<GpuInfo*>& devices, bool details) {
+    SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
+    auto mapping = own(CreateFileMappingW(INVALID_HANDLE_VALUE, &security, PAGE_READWRITE, 0, sizeof(Snapshot), nullptr));
+    Mapping view(mapping.get());
+    auto& snapshot = *new (view.data) Snapshot{};
+    for (auto* gpu : devices)
+        snapshot.readings[snapshot.count++] = {gpu->adapter_luid, 0, gpu->device_id};
+    HANDLE inherited = mapping.get();
+    Attributes attrs;
+    check(UpdateProcThreadAttribute(attrs.list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited,
+          sizeof(inherited), nullptr, nullptr), "Cannot restrict telemetry handles.");
+    auto job = own(CreateJobObjectW(nullptr, nullptr));
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+        JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    limits.ProcessMemoryLimit = 128 * mib;
+    check(SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)),
+          "Cannot restrict telemetry process.");
+    wchar_t exe[32768]{}, system[512]{};
+    const auto n = GetModuleFileNameW(nullptr, exe, 32768);
+    const auto len = GetSystemDirectoryW(system, 512);
+    check(n && n < 32768 && len && len < 512, "Cannot locate telemetry helper.");
+    auto args = L"miqos --vendor-snapshot " + std::to_wstring(reinterpret_cast<uintptr_t>(inherited));
+    auto env = environment(optimization::Loading::copy);
+    STARTUPINFOEXW start{};
+    start.StartupInfo.cb = sizeof(start);
+    start.lpAttributeList = attrs.list;
+    PROCESS_INFORMATION pi{};
+    const auto begin = steady_clock::now();
+    check(CreateProcessW(exe, args.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED | CREATE_NO_WINDOW |
+        EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, env.data(), system,
+        &start.StartupInfo, &pi), "Cannot launch telemetry helper.");
+    auto process = own(pi.hProcess);
+    auto thread = own(pi.hThread);
+    if (!AssignProcessToJobObject(job.get(), process.get()) || ResumeThread(thread.get()) == DWORD(-1)) {
+        TerminateProcess(process.get(), 1);
+        WaitForSingleObject(process.get(), 1000);
+        return false;
+    }
+    SIZE_T tree_peak{}, helper_peak{};
+    DWORD state{};
+    do {
+        state = WaitForSingleObject(process.get(), details ? 5 : 5000);
+        if (state != WAIT_TIMEOUT || !details) break;
+        PROCESS_MEMORY_COUNTERS child{}, parent{};
+        if (K32GetProcessMemoryInfo(process.get(), &child, sizeof(child)) &&
+            K32GetProcessMemoryInfo(GetCurrentProcess(), &parent, sizeof(parent))) {
+            tree_peak = std::max(tree_peak, child.WorkingSetSize + parent.WorkingSetSize);
+            helper_peak = std::max(helper_peak, child.PeakWorkingSetSize);
+        }
+    } while (steady_clock::now() - begin < seconds(5));
+    if (state != WAIT_OBJECT_0) {
+        TerminateJobObject(job.get(), 2);
+        WaitForSingleObject(process.get(), 1000);
+        return false;
+    }
+    DWORD code{};
+    if (!GetExitCodeProcess(process.get(), &code) || code || snapshot.count != devices.size()) return false;
+    if (details) {
+        const auto total = duration<double,std::milli>(steady_clock::now()-begin).count();
+        std::cout << "Telemetry helper_ms=" << total << " vendor_ms=" << snapshot.vendor_ms;
+        std::cout << " helper_peak_ws=" << helper_peak << " sampled_tree_ws=" << tree_peak;
+        std::cout << '\n';
+    }
+    for (size_t i = 0; i < devices.size(); ++i) {
+        const auto& r = snapshot.readings[i];
+        if (r.luid != devices[i]->adapter_luid || r.device != devices[i]->device_id ||
+            r.ram.free_bytes > r.ram.total_bytes || r.ram.used_bytes > r.ram.total_bytes) return false;
+    }
+    for (size_t i = 0; i < devices.size(); ++i) {
+        auto& g = *devices[i];
+        const auto& r = snapshot.readings[i];
+        if (r.ram.total_bytes) g.memory.nvml = r.ram;
+        if (r.limit) g.telemetry.enforced_mw = r.limit;
+        if (r.draw != UINT_MAX) g.telemetry.draw_mw = r.draw;
+        if (r.graphics != UINT_MAX) g.telemetry.graphics_mhz = r.graphics;
+        if (r.memory != UINT_MAX) g.telemetry.memory_mhz = r.memory;
+        if (r.temp != UINT_MAX) g.telemetry.temperature_deci_c = r.temp;
+        if (r.bandwidth) g.telemetry.max_bandwidth_bps = r.bandwidth;
+        if (r.warning || !r.ram.total_bytes)
+            g.memory.warnings.push_back({"NVML helper incomplete", r.domain, r.warning});
+    }
+    return true;
+}
+} // namespace
+
+int vendor_snapshot(std::wstring_view value) {
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)) return 1;
+    Mapping view(reinterpret_cast<HANDLE>(std::stoull(std::wstring(value))));
+    auto& snapshot = *view.data;
+    const auto n = snapshot.count;
+    if (!n || n > std::size(snapshot.readings)) return 1;
+    std::vector<GpuInfo> devices(n);
+    for (Count i = 0; i < n; ++i) {
+        devices[i].vendor_id = 0x10de;
+        devices[i].device_id = snapshot.readings[i].device;
+        devices[i].adapter_luid = snapshot.readings[i].luid;
+    }
+    const auto start = steady_clock::now();
+    probe_nvml(devices);
+    snapshot.vendor_ms = duration<double,std::milli>(steady_clock::now()-start).count();
+    for (Count i = 0; i < n; ++i) {
+        auto& r = snapshot.readings[i];
+        const auto& t = devices[i].telemetry;
+        r.limit = t.enforced_mw.value_or(0);
+        r.draw = t.draw_mw.value_or(UINT_MAX);
+        r.graphics = t.graphics_mhz.value_or(UINT_MAX);
+        r.memory = t.memory_mhz.value_or(UINT_MAX);
+        r.temp = t.temperature_deci_c.value_or(UINT_MAX);
+        r.bandwidth = t.max_bandwidth_bps.value_or(0);
+        r.ram = devices[i].memory.nvml.value_or(DeviceMemory{});
+        if (!devices[i].memory.warnings.empty()) {
+            const auto& warning = devices[i].memory.warnings.front();
+            r.warning = warning.code;
+            r.domain = warning.domain;
+        }
+    }
+    return 0;
+}
+
+void parent_telemetry(GpuProfile& profile, bool details) {
+    std::vector<GpuInfo*> devices;
+    for (auto& gpu : profile.adapters)
+        if (gpu.vendor_id == 0x10de && gpu.kind != GpuKind::integrated && gpu.physical_adapter_count.value_or(1) == 1)
+            devices.push_back(&gpu);
+    if (!devices.empty()) {
+        bool ok = false;
+        try { ok = devices.size() <= 32 && collect_vendor(devices, details); }
+        catch (const std::exception&) { /* Keep Windows evidence. */ }
+        if (!ok) for (auto* gpu : devices)
+            gpu->memory.warnings.push_back({"Telemetry helper unavailable", MemoryErrorDomain::validation, 1});
+    }
+}
+
+HardwareResult parent_snapshot(GpuProbe probe, bool details) {
+    const auto start = steady_clock::now();
+    auto result = detect_hardware(probe == GpuProbe::include_nvml ? GpuProbe::windows : probe);
+    const auto windows = steady_clock::now();
+    if (auto* hw = std::get_if<HardwareProfile>(&result); hw && probe == GpuProbe::include_nvml)
+        parent_telemetry(hw->gpu, details);
+    if (details) std::cout << "Discovery windows_ms=" << duration<double,std::milli>(windows-start).count()
+        << " total_ms=" << duration<double,std::milli>(steady_clock::now()-start).count() << '\n';
+    return result;
+}
+
 int worker(std::wstring_view value) {
 #ifdef MIQOS_HAS_LLAMA
     return serve(value, run_llama);
@@ -757,7 +927,7 @@ int run(const HardwareProfile& hw, const planning::Request& r, Options o, std::s
     retry.context = retry.preferred_context = selected.key.context;
     retry.fixed_cache = profile(selected.key.cache, selected.key.technique)->id;
     retry.max_gpu_blocks = selected.key.gpu_layers - 1;
-    auto refreshed = detect_hardware(o.telemetry ? GpuProbe::include_nvml : GpuProbe::windows);
+    auto refreshed = parent_snapshot(o.telemetry ? GpuProbe::include_nvml : GpuProbe::windows);
     const auto* current = std::get_if<HardwareProfile>(&refreshed);
     if (!current || identify(*current, selected.allocation) != identify(hw, selected.allocation)) return exit_code;
     const auto next = recommend(*current, {&model, 1}, retry, registry, proof);

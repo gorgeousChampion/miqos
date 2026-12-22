@@ -11,7 +11,7 @@ using namespace std::chrono;
 using Clock = steady_clock;
 
 HardwareProfile fresh(const Options& o, const Request& r) {
-    auto result = detect_hardware(!r.limits.gpu.cap_bytes ? GpuProbe::passive :
+    auto result = parent_snapshot(!r.limits.gpu.cap_bytes ? GpuProbe::passive :
                                   o.telemetry ? GpuProbe::include_nvml : GpuProbe::windows);
     if (auto* error = std::get_if<HardwareError>(&result))
         throw std::runtime_error(error->message + " (Windows " + std::to_string(error->system_error) + ")");

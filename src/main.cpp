@@ -353,10 +353,10 @@ static bool parse_options(int argc, wchar_t** argv, Command& command) {
     auto& policy = request.limits;
     for (int i = command.recommend ? 2 : 1; i < argc; ++i) {
         const std::wstring_view option = argv[i];
+        if (option == L"--details") { command.details = true; continue; }
         if (command.recommend) {
             if (!option.starts_with(L"--")) { command.files.push_back(argv[i]); continue; }
             if (!command.run && option == L"--shards") { command.shards = true; continue; }
-            if (option == L"--details") { command.details = true; continue; }
             if (option == L"--advanced") { request.advanced = true; continue; }
             if (option == L"--validated-only") { request.validated_only = true; continue; }
             if (option == L"--require-gpu") { request.require_gpu = true; continue; }
@@ -620,6 +620,8 @@ static int show_recommendations(const Command& command, const HardwareProfile& h
 
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 3 && std::wstring_view(argv[1]) == L"--vendor-snapshot")
+            return miqos::execution::vendor_snapshot(argv[2]);
         if (argc == 2 && std::wstring_view(argv[1]) == L"engines") {
             miqos::execution::list_engines();
             return EXIT_SUCCESS;
@@ -657,7 +659,7 @@ int wmain(int argc, wchar_t** argv) {
 #ifdef MIQOS_PROBE
         if (command.run) idle_window("empty");
 #endif
-        const HardwareResult result = detect_hardware(probe);
+        const HardwareResult result = miqos::execution::parent_snapshot(probe, command.details);
 
         if (const auto* error =
                 std::get_if<HardwareError>(&result)) {

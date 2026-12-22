@@ -1,21 +1,8 @@
 # Miqos handoff
 
-Milestone 6D.4 complete from c37f21b. V1 scope remains frozen.
-Preserve owner CONTINUATION.md, .gitignore and tests/budget_test.cpp
-edits, existing models, calibration history and benchmark evidence.
+6E from f946a4c. Preserve V1 freeze, .gitignore, tests/budget_test.cpp,
+CONTINUATION.md, archived runs, previous builds, models and calibration.
+Use build/m6e. Approved Stories, Qwen and OLMoE only, 7168/5632 MiB
+RAM/GPU ceilings. No push. Stop before 6F.
 
-Package catalog 829fa12, backend ranking 5be9b4a, guarded recovery
-d64b970 and final eligibility and inventory 92414c5 passed verification.
-Debug finalD2 and Release finalR each passed 48/48 in build/m6d4.
-The earlier finalD failure is retained. The synthetic CPU and external
-ranking fixtures now use equal evidence for timing comparisons.
-
-Benchmark 023 records the three successful Stories trials and scoped
-compatibility. Vulkan reported 1979 ms worker first-token latency
-against an estimated 128-1024 ms. Optional NVML reached 31.21 MiB
-median working set versus 9.61 MiB after Windows discovery. Preserve
-the 023 logs. No test or benchmark reruns are needed for the docs.
-
-Wait for authorization to begin 6E. The open 6E measurements include
-NVML memory, startup and post-exit VRAM. Save the current commit and
-evidence with the backend-complete recovery label.
+Release execution_test and real optional helper passed. NVML settled 9.95 MiB, sampled combined 38.18 MiB. First Windows discovery 1645 ms, later 459 ms. Next protected profiles and timings.
