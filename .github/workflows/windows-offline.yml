@@ -1,0 +1,27 @@
+name: Windows offline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure without the inference SDK
+        run: cmake -S . -B build/dev -G "Visual Studio 17 2022" -A x64 -DMIQOS_LLAMA=OFF
+      - name: Build
+        run: cmake --build build/dev --config Release --parallel 3
+      - name: Run regression tests
+        run: ctest --test-dir build/dev -C Release --output-on-failure --no-tests=error
+      - name: Test benchmark analysis without models
+        run: python -B -m unittest discover -s benchmarks -p "test_*.py"

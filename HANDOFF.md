@@ -5,7 +5,8 @@
 4152b8e. Preserve existing models, calibration, original binaries and
 all evidence. No timing reruns required. No GUI, push or history rewrite.
 
-Pre-alpha source preparation. History and publication files scanned,
-ignore and portability changes reviewed. Keep private audit evidence
-outside Git. Next finish third-party notices, contributor and security
-documentation, CLI examples, offline CI and fresh export verification.
+Pre-alpha source preparation. README, benchmark index, contribution,
+security and third-party notes and offline Windows workflow added.
+Project license and publication require owner review. No hosted CI result.
+Next validate the committed clean source export, examples, offline
+checks and final history scan. Keep all private findings outside Git.
