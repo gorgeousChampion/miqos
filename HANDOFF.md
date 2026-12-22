@@ -14,4 +14,7 @@ Checked 015, 021, 024 evidence read-only. 025 label smoke025 verified
 24/24 CPU, 2/2 diagnostic, 6/18 full. All three hit arms restored 14
 samples. No measured payback. Leave remaining full, cap, long and
 expanded MoE standalone. No additional Codex performance runs.
-Next finish 025 and V1 readiness docs and update roadmap/decisions.
+6F assessment complete. See docs/V1_CORE_READINESS.md and
+docs/benchmarks/025-readiness.md. No confirmed P0. Start 7A only
+after authorization with shared request validation and execution events.
+Next continue pre-alpha source publication review. No history rewrite.

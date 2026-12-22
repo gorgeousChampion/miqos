@@ -646,3 +646,24 @@ servers cannot enforce the current worker caps. Reuse 015 as historical
 evidence with its own settings. Repeating it under larger allowances or
 pooling it with current measurements would misstate equivalence. Revisit
 with enforceable matched limits and repeated quality-controlled results.
+
+## 6F outcome, 22 December 2026
+
+Keep the b13361 production policy and all authorization, verification,
+fallback and opt-in boundaries unchanged. [025](docs/benchmarks/025-readiness.md)
+selected CPU8 in all nine empty-store one-offs, matching the fastest
+manual median. Only Deep met its rate target. Three compatible seeds
+produced three different choices and slower median hit wall than Instant.
+One GPU round favored CUDA8 on decode and CUDA23 on wall while all
+automatic arms selected Vulkan23. A fixed CUDA preference, looser profile
+admission or a reduced hash check would overfit these data or weaken trust.
+Revisit with repeated fresh, quality-matched placements across power states
+and positive end-to-end savings including lookup. Keep 025 out of future
+unseen evaluations.
+
+Begin integration only behind a structured request and event boundary
+in 7A. Reuse planning and isolated workers. Console parsing or a permanent
+worker would couple the GUI to diagnostic text or extend trust lifetimes
+without an unload contract. The disposable parent test in 7e100b0
+verified worker exit and fresh delivery. Repeat after changing ownership.
+No release claim follows from a successful integration assessment.

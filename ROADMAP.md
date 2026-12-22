@@ -1,12 +1,19 @@
 # Miqos development roadmap
 
-**Current position** — Steps 0–5 have functional verification on Windows 11
+**Current position** — 6F bounded validation is complete. The
+[V1 core assessment](docs/V1_CORE_READINESS.md) supports beginning 7A
+after authorization. Private alpha and distribution remain blocked.
+The [025 smoke](docs/benchmarks/025-readiness.md) covers three CPU
+rounds, one full GPU round and two diagnostics. The remaining competitive
+cases have standalone commands. Production remains frozen at 4152b8e.
+
+Steps 0–5 have functional verification on Windows 11
 x64. [Offline recommendations](docs/recommendations.md) combine the
 [resource limits](docs/memory.md) with [GGUF inspection](docs/gguf.md).
 All shipped plans are experimental. First live memory queries can exceed
 one second. [Controlled inference](docs/execution.md) has single-sequence
-CPU, discrete Vulkan and NVIDIA CUDA coverage. The competitive matrix
-is complete. 6B.2 verified the capped Qwen placement, reduced verification
+CPU, discrete Vulkan and NVIDIA CUDA coverage. The original 6A competitive
+matrix is complete. 6B.2 verified the capped Qwen placement, reduced verification
 time and exercised opt-in calibration. 6C.1 added bounded automatic
 selection and local history. 6C.2 measured independent regret and verified
 the automatic 3500 MiB case. 6C.3 separated cold and resident estimates,
@@ -102,8 +109,8 @@ for the selection rules, safety boundaries and resource targets.
 | 6D.3 | Guarded memory mapping, locking and transfer optimization | [022](docs/benchmarks/022-memory.md) records four matched pairs and three mapping refusals. Copy remains the incumbent. No live locking or large CUDA mapping claim |
 | 6D.4 | Backend selection, compatibility and integration | [023](docs/benchmarks/023-backends.md) covers passive package inventory, automatic selection, verified CPU/Vulkan/CUDA smoke, external evidence and bounded recovery. Optional NVML exceeded the idle memory target in 023 |
 | 6E | Persistent profiles and overhead reduction | [024](docs/benchmarks/024-profiles.md) covers protected cross-process reuse, verification timing, isolated vendor snapshots and Vulkan first use. Debug and Release 49/49 each. Full model hashing and occasional slow live discovery remain |
-| 6F | Comprehensive competitive validation | Planned |
-| 7A | GUI design and implementation | Planned |
+| 6F | [Core validation and V1 readiness](docs/V1_CORE_READINESS.md) | [Frozen protocol](docs/benchmarks/025-plan.md) and [025](docs/benchmarks/025-readiness.md). Debug and Release 49/49 each, independent offline Release 30/30. No confirmed P0. CPU target misses, slow live discovery, uncertain quality and incomplete GPU matrix remain |
+| 7A | GUI design and implementation | Planned. Start with shared request validation, progress, streaming, cancellation and terminal cleanup per the [integration requirements](docs/V1_CORE_READINESS.md#7a-integration-requirements) |
 | 7B | Model discovery, downloads and management | Planned |
 | 7C | Packaging, installer and release testing | Planned |
 
